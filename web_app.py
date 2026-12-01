@@ -320,31 +320,31 @@ def generate_card_image(
     frame_right = card_w - margin - bw
     frame_top = margin + bw
     frame_bottom = card_h - margin - bw
-    frame_w = max(100, frame_right - frame_left)
-    frame_h = max(100, frame_bottom - frame_top)
+    frame_w = max(120, frame_right - frame_left)
+    frame_h = max(120, frame_bottom - frame_top)
 
-    band_px = int(frame_h * (max(4, min(35, band_height_pct)) / 100.0)) if show_band else 0
-    band_px = min(band_px, max(10, frame_h // 2))
+    band_px = int(frame_h * (max(4, min(28, band_height_pct)) / 100.0)) if show_band else 0
+    band_px = min(band_px, max(12, int(frame_h * 0.25)))
 
     if show_band and band_px > 0:
         if band_pos == "Top":
             draw.rectangle([frame_left, frame_top, frame_right, frame_top + band_px], fill=band_color)
-            inner_top = frame_top + band_px + 18
-            inner_bottom = frame_bottom - 18
+            inner_top = frame_top + band_px + 14
+            inner_bottom = frame_bottom - 14
         else:
             band_y0 = frame_bottom - band_px
             draw.rectangle([frame_left, band_y0, frame_right, frame_bottom], fill=band_color)
-            inner_top = frame_top + 18
-            inner_bottom = band_y0 - 18
+            inner_top = frame_top + 14
+            inner_bottom = band_y0 - 14
     else:
-        inner_top = frame_top + 18
-        inner_bottom = frame_bottom - 18
+        inner_top = frame_top + 14
+        inner_bottom = frame_bottom - 14
 
     title_clean = (title_text or "").strip()
     sub_clean = (subtitle_text or "").strip()
 
-    title_size = 44 if is_landscape else 82
-    sub_size = 34 if is_landscape else 56
+    title_size = 36 if is_landscape else 76
+    sub_size = 28 if is_landscape else 52
 
     font_title = load_font(title_size, bold=True) if title_clean else None
     font_sub = load_font(sub_size, bold=True) if sub_clean else None
@@ -359,15 +359,17 @@ def generate_card_image(
         sb = draw.textbbox((0, 0), sub_clean, font=font_sub)
         sub_h = sb[3] - sb[1]
 
-    top_band_has_title = bool(show_band and band_px > 0 and band_pos == "Top" and title_clean and band_px >= title_h + 14)
-    bottom_band_has_sub = bool(show_band and band_px > 0 and band_pos == "Bottom" and sub_clean and band_px >= sub_h + 14)
+    top_band_has_title = bool(show_band and band_px > 0 and band_pos == "Top" and title_clean and band_px >= title_h + 10)
+    bottom_band_has_sub = bool(show_band and band_px > 0 and band_pos == "Bottom" and sub_clean and band_px >= sub_h + 10)
 
-    top_zone_h = 0 if top_band_has_title else ((title_h + 22) if title_clean else 10)
-    bottom_zone_h = 0 if bottom_band_has_sub else ((sub_h + 22) if sub_clean else 10)
+    top_zone_h = 0 if top_band_has_title else ((title_h + 16) if title_clean else 8)
+    bottom_zone_h = 0 if bottom_band_has_sub else ((sub_h + 16) if sub_clean else 8)
 
-    avail_h = max(120, (inner_bottom - inner_top) - top_zone_h - bottom_zone_h)
-    avail_w = max(120, frame_w - 60)
-    qr_target = max(120, min(avail_w, avail_h))
+    avail_h = max(140, (inner_bottom - inner_top) - top_zone_h - bottom_zone_h)
+    avail_w = max(140, frame_w - 60)
+
+    # Toujours garder un carré parfait pour le QR code
+    qr_size = max(140, min(avail_w, avail_h))
 
     qr = qrcode.QRCode(
         version=None,
@@ -378,23 +380,23 @@ def generate_card_image(
     qr.add_data(payload)
     qr.make(fit=True)
     qr_img = qr.make_image(fill_color=fg_color, back_color=bg_color).convert("RGBA")
-    qr_img = qr_img.resize((qr_target, qr_target), Image.Resampling.NEAREST)
+    qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.NEAREST)
 
     if logo_bytes:
         try:
             logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
-            logo_max = int(qr_target * 0.22)
+            logo_max = int(qr_size * 0.22)
             logo.thumbnail((logo_max, logo_max), Image.Resampling.LANCZOS)
             pad = 10 if is_landscape else 14
             badge = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), bg_color)
             badge.paste(logo, (pad, pad), logo)
-            qr_img.paste(badge, ((qr_target - badge.width) // 2, (qr_target - badge.height) // 2), badge)
+            qr_img.paste(badge, ((qr_size - badge.width) // 2, (qr_size - badge.height) // 2), badge)
         except Exception:
             pass
 
     center_x = (frame_left + frame_right) // 2
-    qr_x = center_x - qr_target // 2
-    qr_y = inner_top + top_zone_h + (avail_h - qr_target) // 2
+    qr_x = center_x - qr_size // 2
+    qr_y = inner_top + top_zone_h + (avail_h - qr_size) // 2
 
     if title_clean and font_title and not top_band_has_title:
         tb = draw.textbbox((0, 0), title_clean, font=font_title)
@@ -412,7 +414,7 @@ def generate_card_image(
         draw.text((center_x - sw // 2, sy), sub_clean, fill=fg_color, font=font_sub)
 
     if top_band_has_title:
-        band_font = load_font(max(22, min(title_size, band_px - 16)), bold=True)
+        band_font = load_font(max(20, min(title_size, band_px - 12)), bold=True)
         bb = draw.textbbox((0, 0), title_clean, font=band_font)
         bw = bb[2] - bb[0]
         bh = bb[3] - bb[1]
@@ -421,7 +423,7 @@ def generate_card_image(
 
     if bottom_band_has_sub:
         band_y0 = frame_bottom - band_px
-        band_font = load_font(max(20, min(sub_size, band_px - 16)), bold=True)
+        band_font = load_font(max(18, min(sub_size, band_px - 12)), bold=True)
         bb = draw.textbbox((0, 0), sub_clean, font=band_font)
         bw = bb[2] - bb[0]
         bh = bb[3] - bb[1]
@@ -574,7 +576,7 @@ with left_col:
         with b_cols[0]:
             band_color = st.color_picker("Band Color", value="#1D4ED8", key="band_picker", label_visibility="collapsed")
         with b_cols[1]:
-            band_height_pct = st.slider("Height (%)", min_value=4, max_value=35, value=12)
+            band_height_pct = st.slider("Height (%)", min_value=4, max_value=28, value=12)
 
         st.divider()
         show_border = st.checkbox("Show card border", value=True)
