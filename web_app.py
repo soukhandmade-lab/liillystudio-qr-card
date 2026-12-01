@@ -1,5 +1,5 @@
 import io
-import math
+import os
 import urllib.parse
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
@@ -11,66 +11,148 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- Clean Minimal Styling ---
 st.markdown(
     """
     <style>
     .block-container {
         padding-top: 1.5rem;
         padding-bottom: 2rem;
-        max-width: 1100px;
+        max-width: 1120px;
     }
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
-    header {visibility: hidden;}
+    /* Thick color picker square */
+    div[data-testid="stColorPicker"] > div {
+        width: 56px !important;
+        height: 48px !important;
+    }
+    div[data-testid="stColorPicker"] button,
+    div[data-testid="stColorPicker"] > div > div {
+        width: 56px !important;
+        height: 48px !important;
+        border: 3px solid #333333 !important;
+        border-radius: 8px !important;
+    }
+    /* Thick palette buttons */
+    div.stButton > button {
+        border: 3px solid #444444 !important;
+        border-radius: 8px !important;
+        height: 46px !important;
+        min-height: 46px !important;
+        padding: 0 !important;
+        font-weight: 800 !important;
+        font-size: 16px !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# --- Word-Style Color Palette ---
-PALETTE = {
-    "Black": "#000000",
-    "White": "#FFFFFF",
-    "Dark Navy": "#1F4E79",
-    "Royal Blue": "#2E75B6",
-    "Teal": "#2B7A78",
-    "Forest Green": "#375623",
-    "Burgundy": "#833C0C",
-    "Plum": "#5B2C6F",
-    "Charcoal": "#333333",
-    "Soft Cream": "#FAF8F5",
-    "Blush": "#FDF2F2",
-    "Mint Tint": "#F2F8F6",
-    "Sky Tint": "#F0F6FC",
-}
+SWATCHES = [
+    ("Black", "#000000", "#FFFFFF"),
+    ("Charcoal", "#333333", "#FFFFFF"),
+    ("Dark Navy", "#1F4E79", "#FFFFFF"),
+    ("Royal Blue", "#2E75B6", "#FFFFFF"),
+    ("Teal", "#2B7A78", "#FFFFFF"),
+    ("Forest Green", "#375623", "#FFFFFF"),
+    ("Burgundy", "#833C0C", "#FFFFFF"),
+    ("Plum", "#5B2C6F", "#FFFFFF"),
+    ("White", "#FFFFFF", "#000000"),
+    ("Soft Cream", "#FAF8F5", "#000000"),
+    ("Blush", "#FDF2F2", "#000000"),
+    ("Sky Tint", "#F0F6FC", "#000000"),
+]
 
 
-def pick_color(label: str, default_name: str, key_prefix: str) -> str:
-    cols = st.columns([2, 1])
-    with cols[0]:
-        choice = st.selectbox(
-            label,
-            list(PALETTE.keys()) + ["Custom"],
-            index=list(PALETTE.keys()).index(default_name),
-            key=f"{key_prefix}_sel",
-        )
-    with cols[1]:
-        if choice == "Custom":
-            return st.color_picker(
-                "Pick",
-                PALETTE[default_name],
-                key=f"{key_prefix}_custom",
-                label_visibility="collapsed",
-            )
-        st.color_picker(
-            "Preview",
-            PALETTE[choice],
-            key=f"{key_prefix}_prev",
-            disabled=True,
+def _style_swatch_button(key: str, bg_hex: str, text_hex: str, selected: bool):
+    border_col = "#E53935" if selected else "#444444"
+    border_w = "4px" if selected else "2.5px"
+    st.markdown(
+        f"""
+        <style>
+        .st-key-{key} button {{
+            background-color: {bg_hex} !important;
+            color: {text_hex} !important;
+            border: {border_w} solid {border_col} !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_word_palette(label: str, default_hex: str, key_prefix: str) -> str:
+    state_key = f"{key_prefix}_active_hex"
+    if state_key not in st.session_state:
+        st.session_state[state_key] = default_hex
+
+    current_hex = st.session_state[state_key]
+    st.markdown(f"**{label}** — `{current_hex}`")
+
+    # Row 1: 6 color buttons
+    cols1 = st.columns(6, gap="small")
+    for i in range(6):
+        name, hex_val, txt_col = SWATCHES[i]
+        b_key = f"{key_prefix}_sw_{i}"
+        is_sel = current_hex.upper() == hex_val.upper()
+        _style_swatch_button(b_key, hex_val, txt_col, is_sel)
+        with cols1[i]:
+            if st.button("●" if is_sel else " ", key=b_key, help=name, use_container_width=True):
+                st.session_state[state_key] = hex_val
+                current_hex = hex_val
+
+    # Row 2: 6 color buttons + 1 custom color picker
+    cols2 = st.columns(7, gap="small")
+    for i in range(6, 12):
+        name, hex_val, txt_col = SWATCHES[i]
+        b_key = f"{key_prefix}_sw_{i}"
+        is_sel = current_hex.upper() == hex_val.upper()
+        _style_swatch_button(b_key, hex_val, txt_col, is_sel)
+        with cols2[i - 6]:
+            if st.button("●" if is_sel else " ", key=b_key, help=name, use_container_width=True):
+                st.session_state[state_key] = hex_val
+                current_hex = hex_val
+
+    with cols2[6]:
+        picked = st.color_picker(
+            f"Custom {label}",
+            value=current_hex,
+            key=f"{key_prefix}_picker",
             label_visibility="collapsed",
         )
-        return PALETTE[choice]
+        if picked.upper() != current_hex.upper():
+            st.session_state[state_key] = picked
+            current_hex = picked
+
+    return current_hex
+
+
+def load_font(size: int, bold: bool = False):
+    font_paths = (
+        [
+            "arialbd.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        ]
+        if bold
+        else [
+            "arial.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        ]
+    )
+    for path in font_paths:
+        if os.path.exists(path) or not ("/" in path or "\\" in path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def build_qr_payload(qr_type: str, inputs: dict) -> str:
@@ -96,7 +178,11 @@ def build_qr_payload(qr_type: str, inputs: dict) -> str:
         query = inputs.get("maps", "").strip()
         if query.startswith(("http://", "https://")):
             return query
-        return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(query)}" if query else "https://maps.google.com"
+        return (
+            f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(query)}"
+            if query
+            else "https://maps.google.com"
+        )
 
     if qr_type == "WhatsApp":
         phone = "".join(ch for ch in inputs.get("phone", "") if ch.isdigit())
@@ -135,20 +221,6 @@ def build_qr_payload(qr_type: str, inputs: dict) -> str:
     return "https://liillystudio.com"
 
 
-def load_font(size: int, bold: bool = False):
-    candidates = (
-        ["arialbd.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf"]
-        if bold
-        else ["arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"]
-    )
-    for name in candidates:
-        try:
-            return ImageFont.truetype(name, size)
-        except Exception:
-            continue
-    return ImageFont.load_default()
-
-
 def generate_single_card(
     payload: str,
     fg_color: str,
@@ -159,8 +231,6 @@ def generate_single_card(
     logo_bytes: bytes | None,
     show_border: bool,
 ) -> Image.Image:
-    # 300 DPI standard business/promo card: 3.5 x 2.0 in -> 1050 x 600 px (vertical or square)
-    # Using clean vertical card: 900 x 1200 px (3 x 4 in at 300 DPI)
     card_w, card_h = 900, 1200
     card = Image.new("RGB", (card_w, card_h), card_bg)
     draw = ImageDraw.Draw(card)
@@ -170,7 +240,7 @@ def generate_single_card(
         draw.rectangle(
             [margin, margin, card_w - margin, card_h - margin],
             outline=fg_color,
-            width=4,
+            width=5,
         )
 
     qr = qrcode.QRCode(
@@ -183,7 +253,7 @@ def generate_single_card(
     qr.make(fit=True)
     qr_img = qr.make_image(fill_color=fg_color, back_color=bg_color).convert("RGBA")
 
-    qr_target = 620
+    qr_target = 600
     qr_img = qr_img.resize((qr_target, qr_target), Image.Resampling.NEAREST)
 
     if logo_bytes:
@@ -204,21 +274,21 @@ def generate_single_card(
             pass
 
     qr_x = (card_w - qr_target) // 2
-    qr_y = 210 if title_text.strip() else 250
+    qr_y = 260 if title_text.strip() else 280
     card.paste(qr_img.convert("RGB"), (qr_x, qr_y))
 
     if title_text.strip():
-        font_title = load_font(54, bold=True)
+        font_title = load_font(82, bold=True)
         bbox = draw.textbbox((0, 0), title_text.strip(), font=font_title)
         tw = bbox[2] - bbox[0]
-        draw.text(((card_w - tw) // 2, 105), title_text.strip(), fill=fg_color, font=font_title)
+        draw.text(((card_w - tw) // 2, 110), title_text.strip(), fill=fg_color, font=font_title)
 
     if subtitle_text.strip():
-        font_sub = load_font(38, bold=False)
+        font_sub = load_font(56, bold=True)
         bbox = draw.textbbox((0, 0), subtitle_text.strip(), font=font_sub)
         sw = bbox[2] - bbox[0]
         draw.text(
-            ((card_w - sw) // 2, qr_y + qr_target + 65),
+            ((card_w - sw) // 2, qr_y + qr_target + 75),
             subtitle_text.strip(),
             fill=fg_color,
             font=font_sub,
@@ -231,10 +301,9 @@ def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
     if layout_mode == "Single Card":
         return card
 
-    # 300 DPI page dimensions
     if layout_mode.startswith("A4"):
         page_w, page_h = 2480, 3508
-    else:  # A5
+    else:
         page_w, page_h = 1748, 2480
 
     cols, rows = (2, 2) if "4 per Page" in layout_mode else (1, 2)
@@ -260,7 +329,6 @@ def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
     return sheet
 
 
-# --- Header ---
 st.title("LiillyStudio QR")
 st.caption("Custom QR codes & printable cards")
 
@@ -291,7 +359,7 @@ with left_col:
         inputs["phone"] = st.text_input("Phone (with country code)", placeholder="15551234567")
         inputs["wa_msg"] = st.text_input("Pre-filled message (optional)", placeholder="Hello!")
     elif qr_type == "Google Maps":
-        inputs["maps"] = st.text_input("Address or Google Maps link", placeholder="123 Main St, New York")
+        inputs["maps"] = st.text_input("Address or Google Maps link", placeholder="123 Main St")
     elif qr_type == "Phone Call":
         inputs["phone"] = st.text_input("Phone Number", placeholder="+1 555 123 4567")
     elif qr_type == "Contact Card (vCard)":
@@ -318,10 +386,13 @@ with left_col:
         ],
     )
 
-    with st.expander("Colors, Logo & Border", expanded=False):
-        fg_color = pick_color("QR & Text Color", "Black", "fg")
-        bg_color = pick_color("QR Background", "White", "qrbg")
-        card_bg = pick_color("Card Background", "White", "cardbg")
+    with st.expander("Colors, Logo & Border", expanded=True):
+        fg_color = render_word_palette("QR & Text Color", "#000000", "fg")
+        st.divider()
+        bg_color = render_word_palette("QR Background", "#FFFFFF", "qrbg")
+        st.divider()
+        card_bg = render_word_palette("Card Background", "#FFFFFF", "cardbg")
+        st.divider()
         show_border = st.checkbox("Show card border", value=True)
         uploaded_logo = st.file_uploader("Center Logo (PNG / JPG)", type=["png", "jpg", "jpeg"])
         logo_bytes = uploaded_logo.getvalue() if uploaded_logo else None
@@ -351,14 +422,14 @@ with right_col:
 
     d1, d2 = st.columns(2)
     d1.download_button(
-        "Download PNG",
+        "Download PNG (300 DPI)",
         data=png_buf.getvalue(),
         file_name="liillystudio_qr.png",
         mime="image/png",
         use_container_width=True,
     )
     d2.download_button(
-        "Download PDF",
+        "Download Print-Ready PDF",
         data=pdf_buf.getvalue(),
         file_name="liillystudio_qr.pdf",
         mime="application/pdf",
