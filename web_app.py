@@ -17,185 +17,24 @@ st.markdown(
     .block-container {
         padding-top: 1.4rem;
         padding-bottom: 2rem;
-        max-width: 1140px;
+        max-width: 1120px;
     }
+    /* Single thick color square */
     div[data-testid="stColorPicker"] > div {
-        width: 52px !important;
-        height: 44px !important;
+        width: 56px !important;
+        height: 48px !important;
     }
     div[data-testid="stColorPicker"] button,
     div[data-testid="stColorPicker"] > div > div {
-        width: 52px !important;
-        height: 44px !important;
-        border: 3px solid #2F2F2F !important;
-        border-radius: 6px !important;
-    }
-    div.stButton > button {
-        border-radius: 6px !important;
-        border: 2.5px solid #4A4A4A !important;
-        font-weight: 700 !important;
-        min-height: 40px !important;
+        width: 56px !important;
+        height: 48px !important;
+        border: 3.5px solid #222222 !important;
+        border-radius: 8px !important;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-# Word "Standard Colors" row
-WORD_STANDARD = [
-    ("Dark Red", "#C00000", "#FFFFFF"),
-    ("Red", "#FF0000", "#FFFFFF"),
-    ("Orange", "#FFC000", "#000000"),
-    ("Yellow", "#FFFF00", "#000000"),
-    ("Light Green", "#92D050", "#000000"),
-    ("Green", "#00B050", "#FFFFFF"),
-    ("Light Blue", "#00B0F0", "#000000"),
-    ("Blue", "#0070C0", "#FFFFFF"),
-    ("Dark Blue", "#002060", "#FFFFFF"),
-    ("Purple", "#7030A0", "#FFFFFF"),
-]
-
-# Quick essential neutrals & soft card tints
-QUICK_BASICS = [
-    ("Black", "#000000", "#FFFFFF"),
-    ("Charcoal", "#333333", "#FFFFFF"),
-    ("White", "#FFFFFF", "#000000"),
-    ("Cream", "#FAF8F5", "#000000"),
-    ("Blush", "#FDF2F2", "#000000"),
-    ("Sky Tint", "#F0F6FC", "#000000"),
-]
-
-
-def _rgb_to_hex(r: int, g: int, b: int) -> str:
-    return f"#{max(0, min(255, r)):02X}{max(0, min(255, g)):02X}{max(0, min(255, b)):02X}"
-
-
-def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:
-    h = hex_str.strip().lstrip("#")
-    if len(h) != 6:
-        return (0, 0, 0)
-    try:
-        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
-    except ValueError:
-        return (0, 0, 0)
-
-
-def _style_box(key: str, bg_hex: str, fg_hex: str, selected: bool):
-    border_col = "#0070C0" if selected else "#3B3B3B"
-    border_w = "4px" if selected else "2.5px"
-    st.markdown(
-        f"""
-        <style>
-        .st-key-{key} button {{
-            background-color: {bg_hex} !important;
-            color: {fg_hex} !important;
-            border: {border_w} solid {border_col} !important;
-            padding: 0 !important;
-        }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_word_color_control(label: str, default_hex: str, key_prefix: str) -> str:
-    val_key = f"{key_prefix}_color_val"
-    open_key = f"{key_prefix}_palette_open"
-    if val_key not in st.session_state:
-        st.session_state[val_key] = default_hex
-    if open_key not in st.session_state:
-        st.session_state[open_key] = False
-
-    current_hex = st.session_state[val_key]
-    r_cur, g_cur, b_cur = _hex_to_rgb(current_hex)
-
-    # Compact row: Label + Thick swatch preview + Palette button + Native picker
-    row = st.columns([2.2, 0.75, 1.35, 0.75], gap="small")
-    with row[0]:
-        st.markdown(f"**{label}**")
-        st.caption(f"{current_hex} · RGB({r_cur}, {g_cur}, {b_cur})")
-
-    with row[1]:
-        st.markdown(
-            f'<div style="width:46px;height:44px;background:{current_hex};'
-            f'border:3.5px solid #222222;border-radius:6px;margin-top:2px;"></div>',
-            unsafe_allow_html=True,
-        )
-
-    with row[2]:
-        if st.button(
-            "Close" if st.session_state[open_key] else "Word Palette",
-            key=f"{key_prefix}_toggle",
-            use_container_width=True,
-        ):
-            st.session_state[open_key] = not st.session_state[open_key]
-            st.rerun()
-
-    with row[3]:
-        picked = st.color_picker(
-            label,
-            value=current_hex,
-            key=f"{key_prefix}_native",
-            label_visibility="collapsed",
-        )
-        if picked.upper() != current_hex.upper():
-            st.session_state[val_key] = picked.upper()
-            current_hex = st.session_state[val_key]
-
-    if st.session_state[open_key]:
-        with st.container(border=True):
-            tab_std, tab_custom = st.tabs(["Standard", "Personnalisées (RVB)"])
-
-            with tab_std:
-                st.caption("Basics & Card Tints")
-                b_cols = st.columns(6, gap="small")
-                for idx, (name, hx, tx) in enumerate(QUICK_BASICS):
-                    k = f"{key_prefix}_qb_{idx}"
-                    is_sel = current_hex.upper() == hx.upper()
-                    _style_box(k, hx, tx, is_sel)
-                    with b_cols[idx]:
-                        if st.button("✓" if is_sel else " ", key=k, help=name, use_container_width=True):
-                            st.session_state[val_key] = hx.upper()
-                            st.rerun()
-
-                st.caption("Word Standard Colors")
-                s_cols = st.columns(10, gap="small")
-                for idx, (name, hx, tx) in enumerate(WORD_STANDARD):
-                    k = f"{key_prefix}_ws_{idx}"
-                    is_sel = current_hex.upper() == hx.upper()
-                    _style_box(k, hx, tx, is_sel)
-                    with s_cols[idx]:
-                        if st.button("✓" if is_sel else " ", key=k, help=name, use_container_width=True):
-                            st.session_state[val_key] = hx.upper()
-                            st.rerun()
-
-            with tab_custom:
-                rgb_cols = st.columns([1, 1, 1, 1.3], gap="small")
-                with rgb_cols[0]:
-                    r_in = st.number_input("Rouge", min_value=0, max_value=255, value=r_cur, key=f"{key_prefix}_r")
-                with rgb_cols[1]:
-                    g_in = st.number_input("Vert", min_value=0, max_value=255, value=g_cur, key=f"{key_prefix}_g")
-                with rgb_cols[2]:
-                    b_in = st.number_input("Bleu", min_value=0, max_value=255, value=b_cur, key=f"{key_prefix}_b")
-                new_hex = _rgb_to_hex(int(r_in), int(g_in), int(b_in))
-                with rgb_cols[3]:
-                    st.markdown(
-                        f'<div style="display:flex;gap:8px;align-items:center;margin-top:24px;">'
-                        f'<div style="text-align:center;">'
-                        f'<div style="width:36px;height:36px;background:{new_hex};border:3px solid #222;border-radius:5px;"></div>'
-                        f'<span style="font-size:11px;">Nouvelle</span></div>'
-                        f'<div style="text-align:center;">'
-                        f'<div style="width:36px;height:36px;background:{current_hex};border:3px solid #222;border-radius:5px;"></div>'
-                        f'<span style="font-size:11px;">Actuelle</span></div>'
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-                if st.button("OK", key=f"{key_prefix}_rgb_ok"):
-                    st.session_state[val_key] = new_hex
-                    st.session_state[open_key] = False
-                    st.rerun()
-
-    return st.session_state[val_key]
 
 
 def load_font(size: int, bold: bool = False):
@@ -406,6 +245,14 @@ def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
     return sheet
 
 
+def single_color_row(label: str, default_hex: str, key: str) -> str:
+    c_lbl, c_box = st.columns([4, 1], vertical_alignment="center")
+    with c_lbl:
+        st.markdown(f"**{label}**")
+    with c_box:
+        return st.color_picker(label, value=default_hex, key=key, label_visibility="collapsed")
+
+
 st.title("LiillyStudio QR")
 st.caption("Custom QR codes & printable cards")
 
@@ -457,11 +304,9 @@ with left_col:
     layout_mode = st.selectbox("Print Layout", list(LAYOUT_SPECS.keys()))
 
     with st.expander("Colors, Logo & Border", expanded=True):
-        fg_color = render_word_color_control("QR & Text Color", "#000000", "fg")
-        st.divider()
-        bg_color = render_word_color_control("QR Background", "#FFFFFF", "qrbg")
-        st.divider()
-        card_bg = render_word_color_control("Card Background", "#FFFFFF", "cardbg")
+        fg_color = single_color_row("QR & Text Color", "#000000", "fg_picker")
+        bg_color = single_color_row("QR Background", "#FFFFFF", "qrbg_picker")
+        card_bg = single_color_row("Card Background", "#FFFFFF", "cardbg_picker")
         st.divider()
         show_border = st.checkbox("Show card border", value=True)
         uploaded_logo = st.file_uploader("Center Logo (PNG / JPG)", type=["png", "jpg", "jpeg"])
