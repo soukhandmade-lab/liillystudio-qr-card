@@ -36,8 +36,27 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if "saved_cards" not in st.session_state:
-    st.session_state.saved_cards = []
+QR_TYPES = [
+    "Website / Link",
+    "Instagram",
+    "Facebook",
+    "TikTok",
+    "WhatsApp",
+    "Google Maps",
+    "Phone Call",
+    "Contact Card (vCard)",
+]
+
+if "qr_entries" not in st.session_state:
+    st.session_state.qr_entries = []
+if "selected_entry_idx" not in st.session_state:
+    st.session_state.selected_entry_idx = None
+if "form_version" not in st.session_state:
+    st.session_state.form_version = 0
+
+
+def _fk(name: str) -> str:
+    return f"v{st.session_state.form_version}_{name}"
 
 
 def load_font(size: int, bold: bool = False):
@@ -278,56 +297,72 @@ with left_col:
     with hdr_cols[2]:
         delete_clicked = st.button("Delete", use_container_width=True)
 
-    qr_type = st.selectbox(
-        "QR Type",
-        [
-            "Website / Link",
-            "Instagram",
-            "Facebook",
-            "TikTok",
-            "WhatsApp",
-            "Google Maps",
-            "Phone Call",
-            "Contact Card (vCard)",
-        ],
-    )
+    qr_type = st.selectbox("QR Type", QR_TYPES, key=_fk("qr_type"))
 
     inputs = {}
     if qr_type == "Website / Link":
-        inputs["url"] = st.text_input("Website URL", placeholder="https://liillystudio.com")
+        inputs["url"] = st.text_input(
+            "Website URL",
+            placeholder="https://liillystudio.com",
+            key=_fk("url"),
+        )
     elif qr_type in ("Instagram", "Facebook", "TikTok"):
-        inputs["handle"] = st.text_input("Username", placeholder="@liillystudio")
+        inputs["handle"] = st.text_input(
+            "Username / Link",
+            placeholder="@liillystudio",
+            key=_fk("handle"),
+        )
     elif qr_type == "WhatsApp":
-        inputs["phone"] = st.text_input("Phone (with country code)", placeholder="15551234567")
-        inputs["wa_msg"] = st.text_input("Pre-filled message (optional)", placeholder="Hello!")
+        inputs["phone"] = st.text_input(
+            "Phone (with country code)",
+            placeholder="15551234567",
+            key=_fk("wa_phone"),
+        )
+        inputs["wa_msg"] = st.text_input(
+            "Pre-filled message (optional)",
+            placeholder="Hello!",
+            key=_fk("wa_msg"),
+        )
     elif qr_type == "Google Maps":
-        inputs["maps"] = st.text_input("Address or Google Maps link", placeholder="123 Main St")
+        inputs["maps"] = st.text_input(
+            "Address or Google Maps link",
+            placeholder="123 Main St",
+            key=_fk("maps"),
+        )
     elif qr_type == "Phone Call":
-        inputs["phone"] = st.text_input("Phone Number", placeholder="+1 555 123 4567")
+        inputs["phone"] = st.text_input(
+            "Phone Number",
+            placeholder="+1 555 123 4567",
+            key=_fk("phone"),
+        )
     elif qr_type == "Contact Card (vCard)":
         c1, c2 = st.columns(2)
-        inputs["fn"] = c1.text_input("First Name", placeholder="Ikram")
-        inputs["ln"] = c2.text_input("Last Name", placeholder="Studio")
-        inputs["org"] = st.text_input("Business / Brand", placeholder="LiillyStudio")
+        inputs["fn"] = c1.text_input("First Name", placeholder="Ikram", key=_fk("fn"))
+        inputs["ln"] = c2.text_input("Last Name", placeholder="Studio", key=_fk("ln"))
+        inputs["org"] = st.text_input("Business / Brand", placeholder="LiillyStudio", key=_fk("org"))
         c3, c4 = st.columns(2)
-        inputs["phone"] = c3.text_input("Phone", placeholder="+1 555 123 4567")
-        inputs["email"] = c4.text_input("Email", placeholder="hello@liillystudio.com")
-        inputs["url"] = st.text_input("Website (optional)", placeholder="https://liillystudio.com")
+        inputs["phone"] = c3.text_input("Phone", placeholder="+1 555 123 4567", key=_fk("vc_phone"))
+        inputs["email"] = c4.text_input("Email", placeholder="hello@liillystudio.com", key=_fk("email"))
+        inputs["url"] = st.text_input("Website (optional)", placeholder="https://liillystudio.com", key=_fk("vc_url"))
 
     st.subheader("2. Card Text & Print Layout")
     t1, t2 = st.columns(2)
-    title_text = t1.text_input("Top Title", value="SCAN ME")
-    subtitle_text = t2.text_input("Bottom Label", value="@liillystudio")
+    title_text = t1.text_input("Top Title", value="SCAN ME", key=_fk("title_text"))
+    subtitle_text = t2.text_input("Bottom Label", value="@liillystudio", key=_fk("subtitle_text"))
 
-    layout_mode = st.selectbox("Print Layout", list(LAYOUT_SPECS.keys()))
+    layout_mode = st.selectbox("Print Layout", list(LAYOUT_SPECS.keys()), key=_fk("layout_mode"))
 
     with st.expander("Colors, Logo & Border", expanded=True):
-        fg_color = single_color_row("QR & Text Color", "#000000", "fg_picker")
-        bg_color = single_color_row("QR Background", "#FFFFFF", "qrbg_picker")
-        card_bg = single_color_row("Card Background", "#FFFFFF", "cardbg_picker")
+        fg_color = single_color_row("QR & Text Color", "#000000", _fk("fg_picker"))
+        bg_color = single_color_row("QR Background", "#FFFFFF", _fk("qrbg_picker"))
+        card_bg = single_color_row("Card Background", "#FFFFFF", _fk("cardbg_picker"))
         st.divider()
-        show_border = st.checkbox("Show card border", value=True)
-        uploaded_logo = st.file_uploader("Center Logo (PNG / JPG)", type=["png", "jpg", "jpeg"])
+        show_border = st.checkbox("Show card border", value=True, key=_fk("show_border"))
+        uploaded_logo = st.file_uploader(
+            "Center Logo (PNG / JPG)",
+            type=["png", "jpg", "jpeg"],
+            key=_fk("logo"),
+        )
         logo_bytes = uploaded_logo.getvalue() if uploaded_logo else None
 
 payload = build_qr_payload(qr_type, inputs)
@@ -343,15 +378,51 @@ single_card = generate_single_card(
 )
 
 if add_clicked:
-    st.session_state.saved_cards.append(single_card.copy())
+    new_entry = {
+        "qr_type": qr_type,
+        "link": payload,
+        "title": title_text,
+        "subtitle": subtitle_text,
+        "image": single_card.copy(),
+    }
+    st.session_state.qr_entries.append(new_entry)
+    st.session_state.selected_entry_idx = len(st.session_state.qr_entries) - 1
+    st.session_state.form_version += 1
+    st.rerun()
 
-if delete_clicked and st.session_state.saved_cards:
-    st.session_state.saved_cards.pop()
+if delete_clicked:
+    if st.session_state.qr_entries:
+        idx_to_remove = st.session_state.selected_entry_idx
+        if idx_to_remove is None or idx_to_remove >= len(st.session_state.qr_entries):
+            idx_to_remove = len(st.session_state.qr_entries) - 1
+        st.session_state.qr_entries.pop(idx_to_remove)
+        if st.session_state.qr_entries:
+            st.session_state.selected_entry_idx = min(idx_to_remove, len(st.session_state.qr_entries) - 1)
+        else:
+            st.session_state.selected_entry_idx = None
+    st.session_state.form_version += 1
+    st.rerun()
 
-final_output = compose_sheet(single_card, st.session_state.saved_cards, layout_mode)
+if st.session_state.qr_entries:
+    with left_col:
+        st.divider()
+        st.markdown("**Added QR Codes & Links**")
+        for i, item in enumerate(st.session_state.qr_entries):
+            is_sel = i == st.session_state.selected_entry_idx
+            prefix = "▶ " if is_sel else ""
+            c_item, c_pick = st.columns([4.2, 0.8], vertical_alignment="center")
+            with c_item:
+                st.markdown(f"{prefix}**{i + 1}. {item['qr_type']}** — `{item['link']}`")
+            with c_pick:
+                if st.button("Select", key=f"sel_item_{i}", use_container_width=True):
+                    st.session_state.selected_entry_idx = i
+                    st.rerun()
+
+saved_images = [e["image"] for e in st.session_state.qr_entries]
+final_output = compose_sheet(single_card, saved_images, layout_mode)
 
 with right_col:
-    st.subheader(f"Preview ({len(st.session_state.saved_cards)} added)")
+    st.subheader("Preview")
     st.image(final_output, use_container_width=True)
 
     png_buf = io.BytesIO()
