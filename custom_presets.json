@@ -8,5 +8,6 @@
   "Phone Call": "tel:",
   "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
   "LinkedIn": "https://",
-  "Snapchat": "https://"
+  "Snapchat": "https://",
+  "SMS": "https://"
 }
