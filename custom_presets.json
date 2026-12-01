@@ -6,5 +6,6 @@
   "WhatsApp": "https://wa.me/",
   "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
   "Phone Call": "tel:",
-  "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD"
+  "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
+  "LinkedIn": "https://"
 }
