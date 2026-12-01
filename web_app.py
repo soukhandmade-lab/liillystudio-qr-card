@@ -36,27 +36,46 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-QR_TYPES = [
-    "Website / Link",
-    "Instagram",
-    "Facebook",
-    "TikTok",
-    "WhatsApp",
-    "Google Maps",
-    "Phone Call",
-    "Contact Card (vCard)",
-]
+DEFAULT_PRESETS = {
+    "Website / Link": "https://",
+    "Instagram": "https://www.instagram.com/",
+    "Facebook": "https://www.facebook.com/",
+    "TikTok": "https://www.tiktok.com/@",
+    "WhatsApp": "https://wa.me/",
+    "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
+    "Phone Call": "tel:",
+    "Contact Card (vCard)": "",
+}
 
-if "qr_entries" not in st.session_state:
-    st.session_state.qr_entries = []
-if "selected_entry_idx" not in st.session_state:
-    st.session_state.selected_entry_idx = None
-if "form_version" not in st.session_state:
-    st.session_state.form_version = 0
+if "presets" not in st.session_state:
+    st.session_state.presets = dict(DEFAULT_PRESETS)
+if "selected_preset" not in st.session_state:
+    st.session_state.selected_preset = "Website / Link"
+if "link_input_val" not in st.session_state:
+    st.session_state.link_input_val = st.session_state.presets["Website / Link"]
 
 
-def _fk(name: str) -> str:
-    return f"v{st.session_state.form_version}_{name}"
+def _on_preset_change():
+    chosen = st.session_state.preset_select
+    st.session_state.selected_preset = chosen
+    st.session_state.link_input_val = st.session_state.presets.get(chosen, "")
+
+
+@st.dialog("Add Preset")
+def add_preset_dialog():
+    name = st.text_input("Name (e.g., Google Reviews, LinkedIn):", placeholder="")
+    base_url = st.text_input("Base URL (with example if needed):", value="https://")
+    if st.button("Save", type="primary"):
+        clean_name = name.strip()
+        clean_url = base_url.strip()
+        if clean_name:
+            st.session_state.presets[clean_name] = clean_url
+            st.session_state.selected_preset = clean_name
+            st.session_state.preset_select = clean_name
+            st.session_state.link_input_val = clean_url
+            st.rerun()
+        else:
+            st.warning("Please enter a preset name.")
 
 
 def load_font(size: int, bold: bool = False):
@@ -89,52 +108,15 @@ def load_font(size: int, bold: bool = False):
         return ImageFont.load_default()
 
 
-def build_qr_payload(qr_type: str, inputs: dict) -> str:
-    if qr_type == "Website / Link":
-        url = inputs.get("url", "").strip()
-        if url and not url.startswith(("http://", "https://")):
-            url = "https://" + url
-        return url or "https://liillystudio.com"
-
-    if qr_type == "Instagram":
-        handle = inputs.get("handle", "").strip().lstrip("@")
-        return f"https://instagram.com/{handle}" if handle else "https://instagram.com"
-
-    if qr_type == "Facebook":
-        handle = inputs.get("handle", "").strip().lstrip("@")
-        return f"https://facebook.com/{handle}" if handle else "https://facebook.com"
-
-    if qr_type == "TikTok":
-        handle = inputs.get("handle", "").strip().lstrip("@")
-        return f"https://tiktok.com/@{handle}" if handle else "https://tiktok.com"
-
-    if qr_type == "Google Maps":
-        query = inputs.get("maps", "").strip()
-        if query.startswith(("http://", "https://")):
-            return query
-        return (
-            f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(query)}"
-            if query
-            else "https://maps.google.com"
-        )
-
-    if qr_type == "WhatsApp":
-        phone = "".join(ch for ch in inputs.get("phone", "") if ch.isdigit())
-        msg = inputs.get("wa_msg", "").strip()
-        base = f"https://wa.me/{phone}" if phone else "https://wa.me/"
-        return f"{base}?text={urllib.parse.quote(msg)}" if msg else base
-
-    if qr_type == "Phone Call":
-        phone = inputs.get("phone", "").strip()
-        return f"tel:{phone}" if phone else "tel:"
-
-    if qr_type == "Contact Card (vCard)":
-        fn = inputs.get("fn", "").strip()
-        ln = inputs.get("ln", "").strip()
-        org = inputs.get("org", "").strip()
-        phone = inputs.get("phone", "").strip()
-        email = inputs.get("email", "").strip()
-        web = inputs.get("url", "").strip()
+def build_qr_payload(preset_name: str, raw_link: str, vcard_fields: dict) -> str:
+    val = raw_link.strip()
+    if preset_name == "Contact Card (vCard)":
+        fn = vcard_fields.get("fn", "").strip()
+        ln = vcard_fields.get("ln", "").strip()
+        org = vcard_fields.get("org", "").strip()
+        phone = vcard_fields.get("phone", "").strip()
+        email = vcard_fields.get("email", "").strip()
+        web = vcard_fields.get("url", "").strip()
         lines = [
             "BEGIN:VCARD",
             "VERSION:3.0",
@@ -152,7 +134,18 @@ def build_qr_payload(qr_type: str, inputs: dict) -> str:
         lines.append("END:VCARD")
         return "\n".join(lines)
 
-    return "https://liillystudio.com"
+    if preset_name == "Phone Call":
+        if val.startswith("tel:"):
+            return val
+        return f"tel:{val}" if val else "tel:"
+
+    if preset_name == "Google Maps" and val and not val.startswith(("http://", "https://")):
+        return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(val)}"
+
+    if val and not val.startswith(("http://", "https://", "tel:", "mailto:")):
+        val = "https://" + val
+
+    return val or "https://liillystudio.com"
 
 
 def generate_single_card(
@@ -240,10 +233,10 @@ LAYOUT_SPECS = {
 }
 
 
-def compose_sheet(current_card: Image.Image, saved_cards: list[Image.Image], layout_mode: str) -> Image.Image:
+def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
     spec = LAYOUT_SPECS.get(layout_mode)
     if spec is None:
-        return saved_cards[-1] if saved_cards else current_card
+        return card
 
     page_w, page_h, cols, rows, pad = spec
     sheet = Image.new("RGB", (page_w, page_h), "#FFFFFF")
@@ -251,22 +244,14 @@ def compose_sheet(current_card: Image.Image, saved_cards: list[Image.Image], lay
 
     cell_w = page_w // cols
     cell_h = page_h // rows
-    total_slots = cols * rows
 
-    cards_to_place = list(saved_cards[:total_slots])
-    while len(cards_to_place) < total_slots:
-        cards_to_place.append(current_card)
+    scale = min((cell_w - pad * 2) / card.width, (cell_h - pad * 2) / card.height)
+    new_w = max(1, int(card.width * scale))
+    new_h = max(1, int(card.height * scale))
+    resized_card = card.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-    idx = 0
     for r in range(rows):
         for c in range(cols):
-            card_item = cards_to_place[idx]
-            idx += 1
-            scale = min((cell_w - pad * 2) / card_item.width, (cell_h - pad * 2) / card_item.height)
-            new_w = max(1, int(card_item.width * scale))
-            new_h = max(1, int(card_item.height * scale))
-            resized_card = card_item.resize((new_w, new_h), Image.Resampling.LANCZOS)
-
             x = c * cell_w + (cell_w - new_w) // 2
             y = r * cell_h + (cell_h - new_h) // 2
             sheet.paste(resized_card, (x, y))
@@ -289,83 +274,74 @@ st.caption("Custom QR codes & printable cards")
 left_col, right_col = st.columns([1.15, 0.85], gap="large")
 
 with left_col:
-    hdr_cols = st.columns([2.2, 0.9, 0.9], vertical_alignment="center")
-    with hdr_cols[0]:
-        st.subheader("1. Content")
-    with hdr_cols[1]:
-        add_clicked = st.button("Add", use_container_width=True)
-    with hdr_cols[2]:
-        delete_clicked = st.button("Delete", use_container_width=True)
+    st.subheader("1. Preset & Link")
 
-    qr_type = st.selectbox("QR Type", QR_TYPES, key=_fk("qr_type"))
+    preset_names = list(st.session_state.presets.keys())
+    if st.session_state.selected_preset not in preset_names:
+        st.session_state.selected_preset = preset_names[0] if preset_names else "Website / Link"
+        if not st.session_state.presets:
+            st.session_state.presets = {"Website / Link": "https://"}
+            preset_names = ["Website / Link"]
+            st.session_state.selected_preset = "Website / Link"
 
-    inputs = {}
-    if qr_type == "Website / Link":
-        inputs["url"] = st.text_input(
-            "Website URL",
-            placeholder="https://liillystudio.com",
-            key=_fk("url"),
+    p_cols = st.columns([2.4, 0.8, 0.8], vertical_alignment="bottom")
+    with p_cols[0]:
+        current_preset = st.selectbox(
+            "Preset:",
+            preset_names,
+            index=preset_names.index(st.session_state.selected_preset),
+            key="preset_select",
+            on_change=_on_preset_change,
         )
-    elif qr_type in ("Instagram", "Facebook", "TikTok"):
-        inputs["handle"] = st.text_input(
-            "Username / Link",
-            placeholder="@liillystudio",
-            key=_fk("handle"),
-        )
-    elif qr_type == "WhatsApp":
-        inputs["phone"] = st.text_input(
-            "Phone (with country code)",
-            placeholder="15551234567",
-            key=_fk("wa_phone"),
-        )
-        inputs["wa_msg"] = st.text_input(
-            "Pre-filled message (optional)",
-            placeholder="Hello!",
-            key=_fk("wa_msg"),
-        )
-    elif qr_type == "Google Maps":
-        inputs["maps"] = st.text_input(
-            "Address or Google Maps link",
-            placeholder="123 Main St",
-            key=_fk("maps"),
-        )
-    elif qr_type == "Phone Call":
-        inputs["phone"] = st.text_input(
-            "Phone Number",
-            placeholder="+1 555 123 4567",
-            key=_fk("phone"),
-        )
-    elif qr_type == "Contact Card (vCard)":
+    with p_cols[1]:
+        if st.button("+ Add", use_container_width=True):
+            add_preset_dialog()
+    with p_cols[2]:
+        if st.button("Delete", use_container_width=True):
+            if len(st.session_state.presets) > 1 and current_preset in st.session_state.presets:
+                del st.session_state.presets[current_preset]
+                next_preset = next(iter(st.session_state.presets.keys()))
+                st.session_state.selected_preset = next_preset
+                st.session_state.preset_select = next_preset
+                st.session_state.link_input_val = st.session_state.presets[next_preset]
+                st.rerun()
+
+    vcard_fields = {}
+    if current_preset == "Contact Card (vCard)":
         c1, c2 = st.columns(2)
-        inputs["fn"] = c1.text_input("First Name", placeholder="Ikram", key=_fk("fn"))
-        inputs["ln"] = c2.text_input("Last Name", placeholder="Studio", key=_fk("ln"))
-        inputs["org"] = st.text_input("Business / Brand", placeholder="LiillyStudio", key=_fk("org"))
+        vcard_fields["fn"] = c1.text_input("First Name", placeholder="Ikram")
+        vcard_fields["ln"] = c2.text_input("Last Name", placeholder="Studio")
+        vcard_fields["org"] = st.text_input("Business / Brand", placeholder="LiillyStudio")
         c3, c4 = st.columns(2)
-        inputs["phone"] = c3.text_input("Phone", placeholder="+1 555 123 4567", key=_fk("vc_phone"))
-        inputs["email"] = c4.text_input("Email", placeholder="hello@liillystudio.com", key=_fk("email"))
-        inputs["url"] = st.text_input("Website (optional)", placeholder="https://liillystudio.com", key=_fk("vc_url"))
+        vcard_fields["phone"] = c3.text_input("Phone", placeholder="+1 555 123 4567")
+        vcard_fields["email"] = c4.text_input("Email", placeholder="hello@liillystudio.com")
+        vcard_fields["url"] = st.text_input("Website (optional)", placeholder="https://liillystudio.com")
+        link_val = ""
+    else:
+        link_val = st.text_input(
+            "Link / Text:",
+            value=st.session_state.link_input_val,
+            key="link_text_box",
+        )
+        st.session_state.link_input_val = link_val
 
     st.subheader("2. Card Text & Print Layout")
     t1, t2 = st.columns(2)
-    title_text = t1.text_input("Top Title", value="SCAN ME", key=_fk("title_text"))
-    subtitle_text = t2.text_input("Bottom Label", value="@liillystudio", key=_fk("subtitle_text"))
+    title_text = t1.text_input("Top Title", value="SCAN ME")
+    subtitle_text = t2.text_input("Bottom Label", value="@liillystudio")
 
-    layout_mode = st.selectbox("Print Layout", list(LAYOUT_SPECS.keys()), key=_fk("layout_mode"))
+    layout_mode = st.selectbox("Print Layout", list(LAYOUT_SPECS.keys()))
 
     with st.expander("Colors, Logo & Border", expanded=True):
-        fg_color = single_color_row("QR & Text Color", "#000000", _fk("fg_picker"))
-        bg_color = single_color_row("QR Background", "#FFFFFF", _fk("qrbg_picker"))
-        card_bg = single_color_row("Card Background", "#FFFFFF", _fk("cardbg_picker"))
+        fg_color = single_color_row("QR & Text Color", "#000000", "fg_picker")
+        bg_color = single_color_row("QR Background", "#FFFFFF", "qrbg_picker")
+        card_bg = single_color_row("Card Background", "#FFFFFF", "cardbg_picker")
         st.divider()
-        show_border = st.checkbox("Show card border", value=True, key=_fk("show_border"))
-        uploaded_logo = st.file_uploader(
-            "Center Logo (PNG / JPG)",
-            type=["png", "jpg", "jpeg"],
-            key=_fk("logo"),
-        )
+        show_border = st.checkbox("Show card border", value=True)
+        uploaded_logo = st.file_uploader("Center Logo (PNG / JPG)", type=["png", "jpg", "jpeg"])
         logo_bytes = uploaded_logo.getvalue() if uploaded_logo else None
 
-payload = build_qr_payload(qr_type, inputs)
+payload = build_qr_payload(current_preset, link_val, vcard_fields)
 single_card = generate_single_card(
     payload=payload,
     fg_color=fg_color,
@@ -376,50 +352,7 @@ single_card = generate_single_card(
     logo_bytes=logo_bytes,
     show_border=show_border,
 )
-
-if add_clicked:
-    new_entry = {
-        "qr_type": qr_type,
-        "link": payload,
-        "title": title_text,
-        "subtitle": subtitle_text,
-        "image": single_card.copy(),
-    }
-    st.session_state.qr_entries.append(new_entry)
-    st.session_state.selected_entry_idx = len(st.session_state.qr_entries) - 1
-    st.session_state.form_version += 1
-    st.rerun()
-
-if delete_clicked:
-    if st.session_state.qr_entries:
-        idx_to_remove = st.session_state.selected_entry_idx
-        if idx_to_remove is None or idx_to_remove >= len(st.session_state.qr_entries):
-            idx_to_remove = len(st.session_state.qr_entries) - 1
-        st.session_state.qr_entries.pop(idx_to_remove)
-        if st.session_state.qr_entries:
-            st.session_state.selected_entry_idx = min(idx_to_remove, len(st.session_state.qr_entries) - 1)
-        else:
-            st.session_state.selected_entry_idx = None
-    st.session_state.form_version += 1
-    st.rerun()
-
-if st.session_state.qr_entries:
-    with left_col:
-        st.divider()
-        st.markdown("**Added QR Codes & Links**")
-        for i, item in enumerate(st.session_state.qr_entries):
-            is_sel = i == st.session_state.selected_entry_idx
-            prefix = "▶ " if is_sel else ""
-            c_item, c_pick = st.columns([4.2, 0.8], vertical_alignment="center")
-            with c_item:
-                st.markdown(f"{prefix}**{i + 1}. {item['qr_type']}** — `{item['link']}`")
-            with c_pick:
-                if st.button("Select", key=f"sel_item_{i}", use_container_width=True):
-                    st.session_state.selected_entry_idx = i
-                    st.rerun()
-
-saved_images = [e["image"] for e in st.session_state.qr_entries]
-final_output = compose_sheet(single_card, saved_images, layout_mode)
+final_output = compose_sheet(single_card, layout_mode)
 
 with right_col:
     st.subheader("Preview")
