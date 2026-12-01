@@ -466,11 +466,8 @@ with left_col:
                 st.session_state.sync_notice = msg
                 st.rerun()
 
-    if st.session_state.sync_notice:
-        if st.session_state.sync_ok:
-            st.caption(st.session_state.sync_notice)
-        else:
-            st.error(st.session_state.sync_notice)
+    if st.session_state.sync_notice and not st.session_state.sync_ok:
+        st.error(st.session_state.sync_notice)
 
     if current_preset == "Contact (vCard)":
         vc_cols = st.columns([3.0, 1.0], vertical_alignment="bottom")
