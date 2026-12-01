@@ -1,0 +1,11 @@
+{
+  "Website / Link": "https://",
+  "Instagram": "https://www.instagram.com/",
+  "Facebook": "https://www.facebook.com/",
+  "TikTok": "https://www.tiktok.com/@",
+  "WhatsApp": "https://wa.me/",
+  "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
+  "Phone Call": "tel:",
+  "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
+  "LinkedIn": "https://"
+}
