@@ -36,6 +36,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+if "saved_cards" not in st.session_state:
+    st.session_state.saved_cards = []
+
 
 def load_font(size: int, bold: bool = False):
     font_paths = (
@@ -218,10 +221,10 @@ LAYOUT_SPECS = {
 }
 
 
-def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
+def compose_sheet(current_card: Image.Image, saved_cards: list[Image.Image], layout_mode: str) -> Image.Image:
     spec = LAYOUT_SPECS.get(layout_mode)
     if spec is None:
-        return card
+        return saved_cards[-1] if saved_cards else current_card
 
     page_w, page_h, cols, rows, pad = spec
     sheet = Image.new("RGB", (page_w, page_h), "#FFFFFF")
@@ -229,14 +232,22 @@ def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
 
     cell_w = page_w // cols
     cell_h = page_h // rows
+    total_slots = cols * rows
 
-    scale = min((cell_w - pad * 2) / card.width, (cell_h - pad * 2) / card.height)
-    new_w = max(1, int(card.width * scale))
-    new_h = max(1, int(card.height * scale))
-    resized_card = card.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    cards_to_place = list(saved_cards[:total_slots])
+    while len(cards_to_place) < total_slots:
+        cards_to_place.append(current_card)
 
+    idx = 0
     for r in range(rows):
         for c in range(cols):
+            card_item = cards_to_place[idx]
+            idx += 1
+            scale = min((cell_w - pad * 2) / card_item.width, (cell_h - pad * 2) / card_item.height)
+            new_w = max(1, int(card_item.width * scale))
+            new_h = max(1, int(card_item.height * scale))
+            resized_card = card_item.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
             x = c * cell_w + (cell_w - new_w) // 2
             y = r * cell_h + (cell_h - new_h) // 2
             sheet.paste(resized_card, (x, y))
@@ -259,7 +270,14 @@ st.caption("Custom QR codes & printable cards")
 left_col, right_col = st.columns([1.15, 0.85], gap="large")
 
 with left_col:
-    st.subheader("1. Content")
+    hdr_cols = st.columns([2.2, 0.9, 0.9], vertical_alignment="center")
+    with hdr_cols[0]:
+        st.subheader("1. Content")
+    with hdr_cols[1]:
+        add_clicked = st.button("Add", use_container_width=True)
+    with hdr_cols[2]:
+        delete_clicked = st.button("Delete", use_container_width=True)
+
     qr_type = st.selectbox(
         "QR Type",
         [
@@ -323,10 +341,17 @@ single_card = generate_single_card(
     logo_bytes=logo_bytes,
     show_border=show_border,
 )
-final_output = compose_sheet(single_card, layout_mode)
+
+if add_clicked:
+    st.session_state.saved_cards.append(single_card.copy())
+
+if delete_clicked and st.session_state.saved_cards:
+    st.session_state.saved_cards.pop()
+
+final_output = compose_sheet(single_card, st.session_state.saved_cards, layout_mode)
 
 with right_col:
-    st.subheader("Preview")
+    st.subheader(f"Preview ({len(st.session_state.saved_cards)} added)")
     st.image(final_output, use_container_width=True)
 
     png_buf = io.BytesIO()
