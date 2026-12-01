@@ -1,7 +1,10 @@
+import base64
 import io
+import json
 import os
 import urllib.parse
 import qrcode
+import requests
 from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
 
@@ -44,21 +47,127 @@ DEFAULT_PRESETS = {
     "WhatsApp": "https://wa.me/",
     "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
     "Phone Call": "tel:",
-    "Contact Card (vCard)": "",
+    "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
 }
 
-if "presets" not in st.session_state:
-    st.session_state.presets = dict(DEFAULT_PRESETS)
+CARD_FORMATS = {
+    "Business Card (1000x600 px)": (1000, 600),
+    "Table Tent / Flyer (1200x1600 px)": (1200, 1600),
+    "Counter Square (1200x1200 px)": (1200, 1200),
+}
+
+SHEET_LAYOUTS = {
+    "Single Card (High-Res)": None,
+    "A4 — Auto Fit Grid": (2480, 3508),
+    "A5 — Auto Fit Grid": (1748, 2480),
+    "US Letter — Auto Fit Grid": (2550, 3300),
+}
+
+
+def _github_config():
+    token = st.secrets.get("GITHUB_TOKEN", "")
+    repo = st.secrets.get("GITHUB_REPO", "soukhandmade-lab/liillystudio-qr-card")
+    path = st.secrets.get("GITHUB_PRESETS_PATH", "custom_presets.json")
+    branch = st.secrets.get("GITHUB_BRANCH", "main")
+    return token, repo, path, branch
+
+
+def _gh_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def load_presets_from_github() -> tuple[dict[str, str], str | None, str]:
+    token, repo, path, branch = _github_config()
+    if not token:
+        return dict(DEFAULT_PRESETS), None, "Local session only (GITHUB_TOKEN missing)."
+    url = f"https://api.github.com/repos/{repo}/contents/{path}"
+    try:
+        resp = requests.get(url, headers=_gh_headers(token), params={"ref": branch}, timeout=10)
+        if resp.status_code == 200:
+            data = resp.json()
+            sha = data.get("sha")
+            raw_b64 = data.get("content", "")
+            decoded = base64.b64decode(raw_b64).decode("utf-8")
+            parsed = json.loads(decoded)
+            if isinstance(parsed, dict) and parsed:
+                return {str(k): str(v) for k, v in parsed.items()}, sha, f"Loaded from GitHub ({path})."
+        if resp.status_code == 404:
+            return dict(DEFAULT_PRESETS), None, f"Defaults loaded ({path} will be created on first save)."
+        return dict(DEFAULT_PRESETS), None, f"GitHub load warning ({resp.status_code})."
+    except Exception as exc:
+        return dict(DEFAULT_PRESETS), None, f"GitHub load error: {exc}"
+
+
+def save_presets_to_github(presets_dict: dict[str, str]) -> tuple[bool, str]:
+    token, repo, path, branch = _github_config()
+    if not token:
+        return False, "GITHUB_TOKEN missing in Streamlit Secrets."
+
+    url = f"https://api.github.com/repos/{repo}/contents/{path}"
+    sha = st.session_state.get("presets_file_sha")
+
+    try:
+        if not sha:
+            get_resp = requests.get(url, headers=_gh_headers(token), params={"ref": branch}, timeout=10)
+            if get_resp.status_code == 200:
+                sha = get_resp.json().get("sha")
+
+        content_bytes = json.dumps(presets_dict, indent=2, ensure_ascii=False).encode("utf-8")
+        payload = {
+            "message": "Update custom QR presets",
+            "content": base64.b64encode(content_bytes).decode("ascii"),
+            "branch": branch,
+        }
+        if sha:
+            payload["sha"] = sha
+
+        put_resp = requests.put(url, headers=_gh_headers(token), json=payload, timeout=10)
+        if put_resp.status_code in (200, 201):
+            new_sha = put_resp.json().get("content", {}).get("sha")
+            if new_sha:
+                st.session_state.presets_file_sha = new_sha
+            return True, f"Saved to GitHub ({path})."
+        detail = ""
+        try:
+            detail = put_resp.json().get("message", "")
+        except Exception:
+            detail = put_resp.text[:120]
+        return False, f"GitHub save error ({put_resp.status_code}): {detail}"
+    except Exception as exc:
+        return False, f"GitHub save failed: {exc}"
+
+
+if "presets_loaded" not in st.session_state:
+    loaded_presets, loaded_sha, load_msg = load_presets_from_github()
+    st.session_state.presets = loaded_presets
+    st.session_state.presets_file_sha = loaded_sha
+    st.session_state.presets_loaded = True
+    st.session_state.sync_notice = load_msg
+    st.session_state.sync_ok = True
+
+if "preset_widget_ver" not in st.session_state:
+    st.session_state.preset_widget_ver = 0
 if "selected_preset" not in st.session_state:
-    st.session_state.selected_preset = "Website / Link"
+    st.session_state.selected_preset = next(iter(st.session_state.presets.keys()))
 if "link_input_val" not in st.session_state:
-    st.session_state.link_input_val = st.session_state.presets["Website / Link"]
-
-
-def _on_preset_change():
-    chosen = st.session_state.preset_select
-    st.session_state.selected_preset = chosen
-    st.session_state.link_input_val = st.session_state.presets.get(chosen, "")
+    st.session_state.link_input_val = st.session_state.presets.get(st.session_state.selected_preset, "")
+if "vcard_data" not in st.session_state:
+    st.session_state.vcard_data = {
+        "fn": "",
+        "ln": "",
+        "org": "",
+        "phone": "",
+        "email": "",
+        "url": "",
+    }
+if "sync_notice" not in st.session_state:
+    st.session_state.sync_notice = ""
+if "sync_ok" not in st.session_state:
+    st.session_state.sync_ok = True
 
 
 @st.dialog("Add Preset")
@@ -71,11 +180,59 @@ def add_preset_dialog():
         if clean_name:
             st.session_state.presets[clean_name] = clean_url
             st.session_state.selected_preset = clean_name
-            st.session_state.preset_select = clean_name
             st.session_state.link_input_val = clean_url
+            st.session_state.preset_widget_ver += 1
+            ok, msg = save_presets_to_github(st.session_state.presets)
+            st.session_state.sync_ok = ok
+            st.session_state.sync_notice = msg
             st.rerun()
         else:
             st.warning("Please enter a preset name.")
+
+
+@st.dialog("vCard Form")
+def vcard_form_dialog():
+    vc = st.session_state.vcard_data
+    c1, c2 = st.columns(2)
+    fn = c1.text_input("First Name:", value=vc.get("fn", ""))
+    ln = c2.text_input("Last Name:", value=vc.get("ln", ""))
+    org = st.text_input("Company / Brand:", value=vc.get("org", ""))
+    c3, c4 = st.columns(2)
+    phone = c3.text_input("Phone:", value=vc.get("phone", ""))
+    email = c4.text_input("Email:", value=vc.get("email", ""))
+    url = st.text_input("Website (optional):", value=vc.get("url", ""))
+
+    if st.button("Save Contact", type="primary"):
+        st.session_state.vcard_data = {
+            "fn": fn.strip(),
+            "ln": ln.strip(),
+            "org": org.strip(),
+            "phone": phone.strip(),
+            "email": email.strip(),
+            "url": url.strip(),
+        }
+        lines = [
+            "BEGIN:VCARD",
+            "VERSION:3.0",
+            f"N:{ln.strip()};{fn.strip()};;;",
+            f"FN:{(fn.strip() + ' ' + ln.strip()).strip()}",
+        ]
+        if org.strip():
+            lines.append(f"ORG:{org.strip()}")
+        if phone.strip():
+            lines.append(f"TEL;TYPE=CELL:{phone.strip()}")
+        if email.strip():
+            lines.append(f"EMAIL:{email.strip()}")
+        if url.strip():
+            lines.append(f"URL:{url.strip()}")
+        lines.append("END:VCARD")
+        vcard_str = "\n".join(lines)
+        st.session_state.link_input_val = vcard_str
+        st.session_state.presets["Contact (vCard)"] = vcard_str
+        ok, msg = save_presets_to_github(st.session_state.presets)
+        st.session_state.sync_ok = ok
+        st.session_state.sync_notice = msg
+        st.rerun()
 
 
 def load_font(size: int, bold: bool = False):
@@ -108,48 +265,22 @@ def load_font(size: int, bold: bool = False):
         return ImageFont.load_default()
 
 
-def build_qr_payload(preset_name: str, raw_link: str, vcard_fields: dict) -> str:
+def build_qr_payload(preset_name: str, raw_link: str) -> str:
     val = raw_link.strip()
-    if preset_name == "Contact Card (vCard)":
-        fn = vcard_fields.get("fn", "").strip()
-        ln = vcard_fields.get("ln", "").strip()
-        org = vcard_fields.get("org", "").strip()
-        phone = vcard_fields.get("phone", "").strip()
-        email = vcard_fields.get("email", "").strip()
-        web = vcard_fields.get("url", "").strip()
-        lines = [
-            "BEGIN:VCARD",
-            "VERSION:3.0",
-            f"N:{ln};{fn};;;",
-            f"FN:{(fn + ' ' + ln).strip()}",
-        ]
-        if org:
-            lines.append(f"ORG:{org}")
-        if phone:
-            lines.append(f"TEL;TYPE=CELL:{phone}")
-        if email:
-            lines.append(f"EMAIL:{email}")
-        if web:
-            lines.append(f"URL:{web}")
-        lines.append("END:VCARD")
-        return "\n".join(lines)
-
+    if preset_name == "Contact (vCard)":
+        return val if val.startswith("BEGIN:VCARD") else "BEGIN:VCARD\nVERSION:3.0\nFN:Contact\nEND:VCARD"
     if preset_name == "Phone Call":
-        if val.startswith("tel:"):
-            return val
-        return f"tel:{val}" if val else "tel:"
-
+        return val if val.startswith("tel:") else (f"tel:{val}" if val else "tel:")
     if preset_name == "Google Maps" and val and not val.startswith(("http://", "https://")):
         return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(val)}"
-
     if val and not val.startswith(("http://", "https://", "tel:", "mailto:")):
         val = "https://" + val
-
     return val or "https://liillystudio.com"
 
 
-def generate_single_card(
+def generate_card_image(
     payload: str,
+    card_format: str,
     fg_color: str,
     bg_color: str,
     card_bg: str,
@@ -158,16 +289,16 @@ def generate_single_card(
     logo_bytes: bytes | None,
     show_border: bool,
 ) -> Image.Image:
-    card_w, card_h = 900, 1200
+    card_w, card_h = CARD_FORMATS[card_format]
     card = Image.new("RGB", (card_w, card_h), card_bg)
     draw = ImageDraw.Draw(card)
 
     if show_border:
-        margin = 36
+        margin = 24
         draw.rectangle(
             [margin, margin, card_w - margin, card_h - margin],
             outline=fg_color,
-            width=5,
+            width=4,
         )
 
     qr = qrcode.QRCode(
@@ -180,71 +311,99 @@ def generate_single_card(
     qr.make(fit=True)
     qr_img = qr.make_image(fill_color=fg_color, back_color=bg_color).convert("RGBA")
 
-    qr_target = 600
-    qr_img = qr_img.resize((qr_target, qr_target), Image.Resampling.NEAREST)
+    is_landscape = card_w > card_h
 
-    if logo_bytes:
-        try:
-            logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
-            logo_max = int(qr_target * 0.22)
-            logo.thumbnail((logo_max, logo_max), Image.Resampling.LANCZOS)
-            pad = 14
-            badge = Image.new(
-                "RGBA",
-                (logo.width + pad * 2, logo.height + pad * 2),
-                bg_color,
+    if is_landscape:
+        qr_target = 430
+        qr_img = qr_img.resize((qr_target, qr_target), Image.Resampling.NEAREST)
+        if logo_bytes:
+            try:
+                logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+                logo_max = int(qr_target * 0.22)
+                logo.thumbnail((logo_max, logo_max), Image.Resampling.LANCZOS)
+                pad = 10
+                badge = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), bg_color)
+                badge.paste(logo, (pad, pad), logo)
+                qr_img.paste(badge, ((qr_target - badge.width) // 2, (qr_target - badge.height) // 2), badge)
+            except Exception:
+                pass
+
+        qr_x = card_w - qr_target - 65
+        qr_y = (card_h - qr_target) // 2
+        card.paste(qr_img.convert("RGB"), (qr_x, qr_y))
+
+        left_area_w = qr_x - 60
+        if title_text.strip():
+            font_title = load_font(56, bold=True)
+            bbox = draw.textbbox((0, 0), title_text.strip(), font=font_title)
+            tw = bbox[2] - bbox[0]
+            tx = 55 + max(0, (left_area_w - tw) // 2)
+            draw.text((tx, card_h // 2 - 75), title_text.strip(), fill=fg_color, font=font_title)
+
+        if subtitle_text.strip():
+            font_sub = load_font(38, bold=True)
+            bbox = draw.textbbox((0, 0), subtitle_text.strip(), font=font_sub)
+            sw = bbox[2] - bbox[0]
+            sx = 55 + max(0, (left_area_w - sw) // 2)
+            draw.text((sx, card_h // 2 + 15), subtitle_text.strip(), fill=fg_color, font=font_sub)
+    else:
+        qr_target = 760 if card_h > card_w else 660
+        qr_img = qr_img.resize((qr_target, qr_target), Image.Resampling.NEAREST)
+        if logo_bytes:
+            try:
+                logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+                logo_max = int(qr_target * 0.22)
+                logo.thumbnail((logo_max, logo_max), Image.Resampling.LANCZOS)
+                pad = 14
+                badge = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), bg_color)
+                badge.paste(logo, (pad, pad), logo)
+                qr_img.paste(badge, ((qr_target - badge.width) // 2, (qr_target - badge.height) // 2), badge)
+            except Exception:
+                pass
+
+        qr_x = (card_w - qr_target) // 2
+        qr_y = (card_h - qr_target) // 2
+        card.paste(qr_img.convert("RGB"), (qr_x, qr_y))
+
+        if title_text.strip():
+            font_title = load_font(86, bold=True)
+            bbox = draw.textbbox((0, 0), title_text.strip(), font=font_title)
+            tw = bbox[2] - bbox[0]
+            draw.text(((card_w - tw) // 2, max(65, (qr_y - 100) // 2)), title_text.strip(), fill=fg_color, font=font_title)
+
+        if subtitle_text.strip():
+            font_sub = load_font(60, bold=True)
+            bbox = draw.textbbox((0, 0), subtitle_text.strip(), font=font_sub)
+            sw = bbox[2] - bbox[0]
+            bottom_space = card_h - (qr_y + qr_target)
+            draw.text(
+                ((card_w - sw) // 2, qr_y + qr_target + max(35, (bottom_space - 70) // 2)),
+                subtitle_text.strip(),
+                fill=fg_color,
+                font=font_sub,
             )
-            badge.paste(logo, (pad, pad), logo)
-            pos = ((qr_target - badge.width) // 2, (qr_target - badge.height) // 2)
-            qr_img.paste(badge, pos, badge)
-        except Exception:
-            pass
-
-    qr_x = (card_w - qr_target) // 2
-    qr_y = 260 if title_text.strip() else 280
-    card.paste(qr_img.convert("RGB"), (qr_x, qr_y))
-
-    if title_text.strip():
-        font_title = load_font(82, bold=True)
-        bbox = draw.textbbox((0, 0), title_text.strip(), font=font_title)
-        tw = bbox[2] - bbox[0]
-        draw.text(((card_w - tw) // 2, 110), title_text.strip(), fill=fg_color, font=font_title)
-
-    if subtitle_text.strip():
-        font_sub = load_font(56, bold=True)
-        bbox = draw.textbbox((0, 0), subtitle_text.strip(), font=font_sub)
-        sw = bbox[2] - bbox[0]
-        draw.text(
-            ((card_w - sw) // 2, qr_y + qr_target + 75),
-            subtitle_text.strip(),
-            fill=fg_color,
-            font=font_sub,
-        )
 
     return card
 
 
-LAYOUT_SPECS = {
-    "Single Card (High-Res)": None,
-    "A4 — 4 Cards / Sheet (2x2)": (2480, 3508, 2, 2, 80),
-    "A4 — 8 Cards / Sheet (2x4)": (2480, 3508, 2, 4, 55),
-    "A5 — 2 Cards / Sheet (1x2)": (1748, 2480, 1, 2, 70),
-    "US Letter — 4 Cards / Sheet (2x2)": (2550, 3300, 2, 2, 80),
-}
-
-
-def compose_sheet(card: Image.Image, layout_mode: str) -> Image.Image:
-    spec = LAYOUT_SPECS.get(layout_mode)
-    if spec is None:
+def compose_sheet(card: Image.Image, card_format: str, sheet_mode: str) -> Image.Image:
+    page_size = SHEET_LAYOUTS.get(sheet_mode)
+    if page_size is None:
         return card
 
-    page_w, page_h, cols, rows, pad = spec
+    page_w, page_h = page_size
+    if card_format == "Business Card (1000x600 px)":
+        cols, rows, pad = (2, 5, 45) if page_h > 3000 else (2, 3, 45)
+    elif card_format == "Counter Square (1200x1200 px)":
+        cols, rows, pad = (2, 3, 60) if page_h > 3000 else (1, 2, 60)
+    else:
+        cols, rows, pad = (2, 2, 70) if page_h > 3000 else (1, 2, 60)
+
     sheet = Image.new("RGB", (page_w, page_h), "#FFFFFF")
     draw = ImageDraw.Draw(sheet)
 
     cell_w = page_w // cols
     cell_h = page_h // rows
-
     scale = min((cell_w - pad * 2) / card.width, (cell_h - pad * 2) / card.height)
     new_w = max(1, int(card.width * scale))
     new_h = max(1, int(card.height * scale))
@@ -274,15 +433,16 @@ st.caption("Custom QR codes & printable cards")
 left_col, right_col = st.columns([1.15, 0.85], gap="large")
 
 with left_col:
-    st.subheader("1. Preset & Link")
+    st.subheader("1. Platform & Link")
 
     preset_names = list(st.session_state.presets.keys())
+    if not preset_names:
+        st.session_state.presets = dict(DEFAULT_PRESETS)
+        preset_names = list(st.session_state.presets.keys())
     if st.session_state.selected_preset not in preset_names:
-        st.session_state.selected_preset = preset_names[0] if preset_names else "Website / Link"
-        if not st.session_state.presets:
-            st.session_state.presets = {"Website / Link": "https://"}
-            preset_names = ["Website / Link"]
-            st.session_state.selected_preset = "Website / Link"
+        st.session_state.selected_preset = preset_names[0]
+
+    select_key = f"preset_select_{st.session_state.preset_widget_ver}"
 
     p_cols = st.columns([2.4, 0.8, 0.8], vertical_alignment="bottom")
     with p_cols[0]:
@@ -290,47 +450,64 @@ with left_col:
             "Preset:",
             preset_names,
             index=preset_names.index(st.session_state.selected_preset),
-            key="preset_select",
-            on_change=_on_preset_change,
+            key=select_key,
         )
+        if current_preset != st.session_state.selected_preset:
+            st.session_state.selected_preset = current_preset
+            st.session_state.link_input_val = st.session_state.presets.get(current_preset, "")
+            st.rerun()
+
     with p_cols[1]:
         if st.button("+ Add", use_container_width=True):
             add_preset_dialog()
+
     with p_cols[2]:
         if st.button("Delete", use_container_width=True):
             if len(st.session_state.presets) > 1 and current_preset in st.session_state.presets:
                 del st.session_state.presets[current_preset]
                 next_preset = next(iter(st.session_state.presets.keys()))
                 st.session_state.selected_preset = next_preset
-                st.session_state.preset_select = next_preset
                 st.session_state.link_input_val = st.session_state.presets[next_preset]
+                st.session_state.preset_widget_ver += 1
+                ok, msg = save_presets_to_github(st.session_state.presets)
+                st.session_state.sync_ok = ok
+                st.session_state.sync_notice = msg
                 st.rerun()
 
-    vcard_fields = {}
-    if current_preset == "Contact Card (vCard)":
-        c1, c2 = st.columns(2)
-        vcard_fields["fn"] = c1.text_input("First Name", placeholder="Ikram")
-        vcard_fields["ln"] = c2.text_input("Last Name", placeholder="Studio")
-        vcard_fields["org"] = st.text_input("Business / Brand", placeholder="LiillyStudio")
-        c3, c4 = st.columns(2)
-        vcard_fields["phone"] = c3.text_input("Phone", placeholder="+1 555 123 4567")
-        vcard_fields["email"] = c4.text_input("Email", placeholder="hello@liillystudio.com")
-        vcard_fields["url"] = st.text_input("Website (optional)", placeholder="https://liillystudio.com")
-        link_val = ""
+    if st.session_state.sync_notice:
+        if st.session_state.sync_ok:
+            st.caption(st.session_state.sync_notice)
+        else:
+            st.error(st.session_state.sync_notice)
+
+    if current_preset == "Contact (vCard)":
+        vc_cols = st.columns([3.0, 1.0], vertical_alignment="bottom")
+        with vc_cols[0]:
+            st.text_input(
+                "Link / Text:",
+                value=st.session_state.link_input_val.replace("\n", " | "),
+                disabled=True,
+            )
+        with vc_cols[1]:
+            if st.button("vCard Form...", use_container_width=True):
+                vcard_form_dialog()
+        link_val = st.session_state.link_input_val
     else:
         link_val = st.text_input(
             "Link / Text:",
             value=st.session_state.link_input_val,
-            key="link_text_box",
+            key=f"link_text_box_{st.session_state.preset_widget_ver}_{current_preset}",
         )
         st.session_state.link_input_val = link_val
 
-    st.subheader("2. Card Text & Print Layout")
+    st.subheader("2. Text, Format & Print Layout")
     t1, t2 = st.columns(2)
     title_text = t1.text_input("Top Title", value="SCAN ME")
     subtitle_text = t2.text_input("Bottom Label", value="@liillystudio")
 
-    layout_mode = st.selectbox("Print Layout", list(LAYOUT_SPECS.keys()))
+    f1, f2 = st.columns(2)
+    card_format = f1.selectbox("Format:", list(CARD_FORMATS.keys()))
+    sheet_mode = f2.selectbox("Print Layout:", list(SHEET_LAYOUTS.keys()))
 
     with st.expander("Colors, Logo & Border", expanded=True):
         fg_color = single_color_row("QR & Text Color", "#000000", "fg_picker")
@@ -341,9 +518,10 @@ with left_col:
         uploaded_logo = st.file_uploader("Center Logo (PNG / JPG)", type=["png", "jpg", "jpeg"])
         logo_bytes = uploaded_logo.getvalue() if uploaded_logo else None
 
-payload = build_qr_payload(current_preset, link_val, vcard_fields)
-single_card = generate_single_card(
+payload = build_qr_payload(current_preset, link_val)
+single_card = generate_card_image(
     payload=payload,
+    card_format=card_format,
     fg_color=fg_color,
     bg_color=bg_color,
     card_bg=card_bg,
@@ -352,7 +530,7 @@ single_card = generate_single_card(
     logo_bytes=logo_bytes,
     show_border=show_border,
 )
-final_output = compose_sheet(single_card, layout_mode)
+final_output = compose_sheet(single_card, card_format, sheet_mode)
 
 with right_col:
     st.subheader("Preview")
