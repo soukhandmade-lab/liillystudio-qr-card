@@ -314,28 +314,31 @@ def generate_card_image(
 
     is_landscape = card_w > card_h
     margin = 24 if is_landscape else 36
+    bw = (4 if is_landscape else 5) if show_border else 0
 
-    band_px = int(card_h * (max(4, min(35, band_height_pct)) / 100.0)) if show_band else 0
+    frame_left = margin + bw
+    frame_right = card_w - margin - bw
+    frame_top = margin + bw
+    frame_bottom = card_h - margin - bw
+    frame_w = max(100, frame_right - frame_left)
+    frame_h = max(100, frame_bottom - frame_top)
+
+    band_px = int(frame_h * (max(4, min(35, band_height_pct)) / 100.0)) if show_band else 0
+    band_px = min(band_px, max(10, frame_h // 2))
+
     if show_band and band_px > 0:
         if band_pos == "Top":
-            draw.rectangle([0, 0, card_w, band_px], fill=band_color)
-            inner_top = band_px + 20
-            inner_bottom = card_h - margin - 20
+            draw.rectangle([frame_left, frame_top, frame_right, frame_top + band_px], fill=band_color)
+            inner_top = frame_top + band_px + 18
+            inner_bottom = frame_bottom - 18
         else:
-            band_top = card_h - band_px
-            draw.rectangle([0, band_top, card_w, card_h], fill=band_color)
-            inner_top = margin + 20
-            inner_bottom = band_top - 20
+            band_y0 = frame_bottom - band_px
+            draw.rectangle([frame_left, band_y0, frame_right, frame_bottom], fill=band_color)
+            inner_top = frame_top + 18
+            inner_bottom = band_y0 - 18
     else:
-        inner_top = margin + 22
-        inner_bottom = card_h - margin - 22
-
-    if show_border:
-        draw.rectangle(
-            [margin, margin, card_w - margin, card_h - margin],
-            outline=fg_color,
-            width=4 if is_landscape else 5,
-        )
+        inner_top = frame_top + 18
+        inner_bottom = frame_bottom - 18
 
     title_clean = (title_text or "").strip()
     sub_clean = (subtitle_text or "").strip()
@@ -356,11 +359,14 @@ def generate_card_image(
         sb = draw.textbbox((0, 0), sub_clean, font=font_sub)
         sub_h = sb[3] - sb[1]
 
-    top_zone_h = (title_h + 24) if title_clean else 12
-    bottom_zone_h = (sub_h + 24) if sub_clean else 12
+    top_band_has_title = bool(show_band and band_px > 0 and band_pos == "Top" and title_clean and band_px >= title_h + 14)
+    bottom_band_has_sub = bool(show_band and band_px > 0 and band_pos == "Bottom" and sub_clean and band_px >= sub_h + 14)
+
+    top_zone_h = 0 if top_band_has_title else ((title_h + 22) if title_clean else 10)
+    bottom_zone_h = 0 if bottom_band_has_sub else ((sub_h + 22) if sub_clean else 10)
 
     avail_h = max(120, (inner_bottom - inner_top) - top_zone_h - bottom_zone_h)
-    avail_w = max(120, (card_w - margin * 2) - 60)
+    avail_w = max(120, frame_w - 60)
     qr_target = max(120, min(avail_w, avail_h))
 
     qr = qrcode.QRCode(
@@ -386,52 +392,48 @@ def generate_card_image(
         except Exception:
             pass
 
-    qr_x = (card_w - qr_target) // 2
+    center_x = (frame_left + frame_right) // 2
+    qr_x = center_x - qr_target // 2
     qr_y = inner_top + top_zone_h + (avail_h - qr_target) // 2
 
-    if title_clean and font_title:
+    if title_clean and font_title and not top_band_has_title:
         tb = draw.textbbox((0, 0), title_clean, font=font_title)
         tw = tb[2] - tb[0]
         ty = inner_top + max(0, (top_zone_h - title_h) // 2) - tb[1]
-        draw.text(((card_w - tw) // 2, ty), title_clean, fill=fg_color, font=font_title)
+        draw.text((center_x - tw // 2, ty), title_clean, fill=fg_color, font=font_title)
 
     card.paste(qr_img.convert("RGB"), (qr_x, qr_y))
 
-    if sub_clean and font_sub:
+    if sub_clean and font_sub and not bottom_band_has_sub:
         sb = draw.textbbox((0, 0), sub_clean, font=font_sub)
         sw = sb[2] - sb[0]
         bottom_slot_top = inner_bottom - bottom_zone_h
         sy = bottom_slot_top + max(0, (bottom_zone_h - sub_h) // 2) - sb[1]
-        draw.text(((card_w - sw) // 2, sy), sub_clean, fill=fg_color, font=font_sub)
+        draw.text((center_x - sw // 2, sy), sub_clean, fill=fg_color, font=font_sub)
 
-    if show_band and band_px > 0 and title_clean and band_pos == "Top" and band_px >= title_h + 18:
-        band_font = load_font(max(24, min(title_size, band_px - 18)), bold=True)
+    if top_band_has_title:
+        band_font = load_font(max(22, min(title_size, band_px - 16)), bold=True)
         bb = draw.textbbox((0, 0), title_clean, font=band_font)
         bw = bb[2] - bb[0]
         bh = bb[3] - bb[1]
-        by = (band_px - bh) // 2 - bb[1]
-        draw.rectangle([0, 0, card_w, band_px], fill=band_color)
-        draw.text(((card_w - bw) // 2, by), title_clean, fill=_contrasting_text_color(band_color), font=band_font)
-        # Recompute QR slot cleanly below the top band when Top Title is rendered inside the band
-        avail_h_band = max(120, (inner_bottom - inner_top) - bottom_zone_h)
-        qr_target_band = max(120, min(avail_w, avail_h_band))
-        qr_resized = qr_img.resize((qr_target_band, qr_target_band), Image.Resampling.NEAREST)
-        card.paste(Image.new("RGB", (card_w - margin * 2, max(1, inner_bottom - inner_top)), card_bg), (margin, inner_top))
-        if show_border:
-            draw.rectangle(
-                [margin, margin, card_w - margin, card_h - margin],
-                outline=fg_color,
-                width=4 if is_landscape else 5,
-            )
-        qr_x_b = (card_w - qr_target_band) // 2
-        qr_y_b = inner_top + (avail_h_band - qr_target_band) // 2
-        card.paste(qr_resized.convert("RGB"), (qr_x_b, qr_y_b))
-        if sub_clean and font_sub:
-            sb = draw.textbbox((0, 0), sub_clean, font=font_sub)
-            sw = sb[2] - sb[0]
-            bottom_slot_top = inner_bottom - bottom_zone_h
-            sy = bottom_slot_top + max(0, (bottom_zone_h - sub_h) // 2) - sb[1]
-            draw.text(((card_w - sw) // 2, sy), sub_clean, fill=fg_color, font=font_sub)
+        by = frame_top + (band_px - bh) // 2 - bb[1]
+        draw.text((center_x - bw // 2, by), title_clean, fill=_contrasting_text_color(band_color), font=band_font)
+
+    if bottom_band_has_sub:
+        band_y0 = frame_bottom - band_px
+        band_font = load_font(max(20, min(sub_size, band_px - 16)), bold=True)
+        bb = draw.textbbox((0, 0), sub_clean, font=band_font)
+        bw = bb[2] - bb[0]
+        bh = bb[3] - bb[1]
+        by = band_y0 + (band_px - bh) // 2 - bb[1]
+        draw.text((center_x - bw // 2, by), sub_clean, fill=_contrasting_text_color(band_color), font=band_font)
+
+    if show_border:
+        draw.rectangle(
+            [margin, margin, card_w - margin, card_h - margin],
+            outline=fg_color,
+            width=bw,
+        )
 
     return card
 
