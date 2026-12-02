@@ -6,7 +6,7 @@
   "WhatsApp": "https://wa.me/",
   "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
   "Phone Call": "tel:",
-  "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
+  "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:yaya;yahya;;;\nFN:yahya yaya\nORG:poste maroc\nTEL;TYPE=CELL:0608875672\nEMAIL:souk.handmade@gmail.com\nURL:POSTE.MA\nEND:VCARD",
   "LinkedIn": "https://",
   "Snapchat": "https://",
   "SMS": "https://",
