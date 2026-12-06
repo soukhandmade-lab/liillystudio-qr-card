@@ -20,7 +20,7 @@ st.markdown(
     .block-container {
         padding-top: 1.4rem;
         padding-bottom: 2rem;
-        max-width: 1120px;
+        max-width: 1180px;
     }
     div[data-testid="stColorPicker"] > div {
         width: 56px !important;
@@ -152,17 +152,18 @@ if "presets_loaded" not in st.session_state:
     st.session_state.sync_notice = load_msg
     st.session_state.sync_ok = True
 
-if "preset_widget_ver" not in st.session_state:
-    st.session_state.preset_widget_ver = 0
-if "selected_preset" not in st.session_state:
-    st.session_state.selected_preset = next(iter(st.session_state.presets.keys()))
-if "link_input_val" not in st.session_state:
-    st.session_state.link_input_val = st.session_state.presets.get(st.session_state.selected_preset, "")
+if "checked_presets" not in st.session_state:
+    st.session_state.checked_presets = {"Website / Link": True}
+if "preset_values" not in st.session_state:
+    st.session_state.preset_values = dict(st.session_state.presets)
+if "vcard_prev_checked" not in st.session_state:
+    st.session_state.vcard_prev_checked = False
 if "vcard_data" not in st.session_state:
     st.session_state.vcard_data = {
         "fn": "",
         "ln": "",
         "org": "",
+        "title": "",
         "phone": "",
         "email": "",
         "url": "",
@@ -173,18 +174,62 @@ if "sync_ok" not in st.session_state:
     st.session_state.sync_ok = True
 
 
+def build_vcard_string(vc: dict, extra_links: dict[str, str]) -> str:
+    fn = vc.get("fn", "").strip()
+    ln = vc.get("ln", "").strip()
+    org = vc.get("org", "").strip()
+    job_title = vc.get("title", "").strip()
+    phone = vc.get("phone", "").strip()
+    email = vc.get("email", "").strip()
+    url = vc.get("url", "").strip()
+
+    full_name = f"{fn} {ln}".strip() or org or "Contact"
+    lines = [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        f"N:{ln};{fn};;;",
+        f"FN:{full_name}",
+    ]
+    if org:
+        lines.append(f"ORG:{org}")
+    if job_title:
+        lines.append(f"TITLE:{job_title}")
+
+    # Téléphone principal (depuis vCard ou champ Phone Call coché)
+    phone_val = phone
+    if not phone_val and "Phone Call" in extra_links:
+        phone_val = extra_links["Phone Call"].replace("tel:", "").strip()
+    if phone_val:
+        lines.append(f"TEL;TYPE=CELL:{phone_val}")
+
+    if email:
+        lines.append(f"EMAIL:{email}")
+    if url:
+        lines.append(f"URL:{url}")
+
+    # Ajout des autres liens cochés (Website, WhatsApp, Instagram, LinkedIn, etc.)
+    for label, link in extra_links.items():
+        if label in ("Contact (vCard)", "Phone Call"):
+            continue
+        clean_link = (link or "").strip()
+        if clean_link and clean_link not in ("https://", "http://"):
+            lines.append(f"URL;TYPE={label}:{clean_link}")
+
+    lines.append("END:VCARD")
+    return "\n".join(lines)
+
+
 @st.dialog("Add Preset")
 def add_preset_dialog():
-    name = st.text_input("Name (e.g., Google Reviews, LinkedIn):", placeholder="")
+    name = st.text_input("Name (e.g., LinkedIn, Google Reviews):", placeholder="")
     base_url = st.text_input("Base URL (with example if needed):", value="https://")
     if st.button("Save", type="primary"):
         clean_name = name.strip()
         clean_url = base_url.strip()
         if clean_name:
             st.session_state.presets[clean_name] = clean_url
-            st.session_state.selected_preset = clean_name
-            st.session_state.link_input_val = clean_url
-            st.session_state.preset_widget_ver += 1
+            st.session_state.preset_values[clean_name] = clean_url
+            st.session_state.checked_presets[clean_name] = True
             ok, msg = save_presets_to_github(st.session_state.presets)
             st.session_state.sync_ok = ok
             st.session_state.sync_notice = msg
@@ -199,9 +244,11 @@ def vcard_form_dialog():
     c1, c2 = st.columns(2)
     fn = c1.text_input("First Name:", value=vc.get("fn", ""))
     ln = c2.text_input("Last Name:", value=vc.get("ln", ""))
-    org = st.text_input("Company / Brand:", value=vc.get("org", ""))
+    c_org, c_title = st.columns(2)
+    org = c_org.text_input("Company / Brand:", value=vc.get("org", ""))
+    job_title = c_title.text_input("Role / Title (optional):", value=vc.get("title", ""))
     c3, c4 = st.columns(2)
-    phone = c3.text_input("Phone:", value=vc.get("phone", ""))
+    phone = c3.text_input("Phone (with +country code):", value=vc.get("phone", ""))
     email = c4.text_input("Email:", value=vc.get("email", ""))
     url = st.text_input("Website (optional):", value=vc.get("url", ""))
 
@@ -210,31 +257,13 @@ def vcard_form_dialog():
             "fn": fn.strip(),
             "ln": ln.strip(),
             "org": org.strip(),
+            "title": job_title.strip(),
             "phone": phone.strip(),
             "email": email.strip(),
             "url": url.strip(),
         }
-        lines = [
-            "BEGIN:VCARD",
-            "VERSION:3.0",
-            f"N:{ln.strip()};{fn.strip()};;;",
-            f"FN:{(fn.strip() + ' ' + ln.strip()).strip()}",
-        ]
-        if org.strip():
-            lines.append(f"ORG:{org.strip()}")
-        if phone.strip():
-            lines.append(f"TEL;TYPE=CELL:{phone.strip()}")
-        if email.strip():
-            lines.append(f"EMAIL:{email.strip()}")
-        if url.strip():
-            lines.append(f"URL:{url.strip()}")
-        lines.append("END:VCARD")
-        vcard_str = "\n".join(lines)
-        st.session_state.link_input_val = vcard_str
-        st.session_state.presets["Contact (vCard)"] = vcard_str
-        ok, msg = save_presets_to_github(st.session_state.presets)
-        st.session_state.sync_ok = ok
-        st.session_state.sync_notice = msg
+        st.session_state.checked_presets["Contact (vCard)"] = True
+        st.session_state.vcard_prev_checked = True
         st.rerun()
 
 
@@ -273,17 +302,43 @@ def _draw_border_rect(draw: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, y1: 
         draw.rectangle([x0 + i, y0 + i, x1 - i, y1 - i], outline=color)
 
 
-def build_qr_payload(preset_name: str, raw_link: str) -> str:
+def normalize_single_link(preset_name: str, raw_link: str) -> str:
     val = (raw_link or "").strip()
-    if preset_name == "Contact (vCard)":
-        return val if val.startswith("BEGIN:VCARD") else "BEGIN:VCARD\nVERSION:3.0\nFN:Contact\nEND:VCARD"
+    if not val:
+        return ""
     if preset_name == "Phone Call":
-        return val if val.startswith("tel:") else (f"tel:{val}" if val else "tel:")
-    if preset_name == "Google Maps" and val and not val.startswith(("http://", "https://")):
+        return val if val.startswith("tel:") else f"tel:{val}"
+    if preset_name == "Google Maps" and not val.startswith(("http://", "https://")):
         return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(val)}"
-    if val and not val.startswith(("http://", "https://", "tel:", "mailto:")):
-        val = "https://" + val
-    return val or "https://liillystudio.com"
+    if not val.startswith(("http://", "https://", "tel:", "mailto:")):
+        return "https://" + val
+    return val
+
+
+def build_rich_qr_payload(active_items: dict[str, str], vcard_checked: bool, vc_data: dict) -> tuple[str, str]:
+    """Retourne (payload_qr, vcard_str)."""
+    normalized_links = {
+        k: normalize_single_link(k, v)
+        for k, v in active_items.items()
+        if k != "Contact (vCard)" and (v or "").strip()
+    }
+    vcard_str = build_vcard_string(vc_data, normalized_links)
+
+    # Si Contact (vCard) est coché, on génère une vCard riche contenant le contact + tous les liens cochés
+    if vcard_checked:
+        return vcard_str, vcard_str
+
+    # Si un seul lien non-vCard est coché, on encode directement cette URL propre
+    valid_entries = [(k, v) for k, v in normalized_links.items() if v not in ("https://", "http://", "tel:")]
+    if len(valid_entries) == 1:
+        return valid_entries[0][1], vcard_str
+
+    # Si plusieurs liens sont cochés sans vCard, on combine les entrées dans un QR riche structuré
+    if len(valid_entries) > 1:
+        combined = "\n".join(f"{k}: {v}" for k, v in valid_entries)
+        return combined, vcard_str
+
+    return "https://liillystudio.com", vcard_str
 
 
 def generate_card_image(
@@ -352,9 +407,7 @@ def generate_card_image(
         sb = draw.textbbox((0, 0), sub_clean, font=font_sub)
         sub_h = sb[3] - sb[1]
 
-    # Top Title toujours entre la bande (si Top) et le QR code
     top_zone_h = (title_h + 16) if title_clean else 6
-    # Bottom Label toujours entre le QR code et la bande (si Bottom) ou le bas du cadre
     bottom_zone_h = (sub_h + 16) if sub_clean else 6
 
     avail_h = max(140, (inner_bottom - inner_top) - top_zone_h - bottom_zone_h)
@@ -453,72 +506,107 @@ def single_color_row(label: str, default_hex: str, key: str) -> str:
 st.title("LiillyStudio QR")
 st.caption("Custom QR codes & printable cards")
 
-left_col, right_col = st.columns([1.15, 0.85], gap="large")
+left_col, right_col = st.columns([1.2, 0.8], gap="large")
 
 with left_col:
-    st.subheader("1. Platform & Link")
+    head_c1, head_c2 = st.columns([3, 1], vertical_alignment="center")
+    with head_c1:
+        st.subheader("1. Platforms & Links (Checkboxes)")
+    with head_c2:
+        if st.button("+ Add Preset", use_container_width=True):
+            add_preset_dialog()
+
+    if st.session_state.sync_notice and not st.session_state.sync_ok:
+        st.error(st.session_state.sync_notice)
 
     preset_names = list(st.session_state.presets.keys())
     if not preset_names:
         st.session_state.presets = dict(DEFAULT_PRESETS)
         preset_names = list(st.session_state.presets.keys())
-    if st.session_state.selected_preset not in preset_names:
-        st.session_state.selected_preset = preset_names[0]
 
-    select_key = f"preset_select_{st.session_state.preset_widget_ver}"
+    active_items: dict[str, str] = {}
+    open_vcard_popup = False
 
-    p_cols = st.columns([2.4, 0.8, 0.8], vertical_alignment="bottom")
-    with p_cols[0]:
-        current_preset = st.selectbox(
-            "Preset:",
-            preset_names,
-            index=preset_names.index(st.session_state.selected_preset),
-            key=select_key,
+    for p_name in preset_names:
+        default_checked = st.session_state.checked_presets.get(p_name, False)
+        row_c1, row_c2, row_c3 = st.columns([1.35, 2.35, 0.45], vertical_alignment="center")
+
+        with row_c1:
+            is_checked = st.checkbox(p_name, value=default_checked, key=f"chk_{p_name}")
+            st.session_state.checked_presets[p_name] = is_checked
+
+        if p_name == "Contact (vCard)":
+            if is_checked and not st.session_state.vcard_prev_checked:
+                open_vcard_popup = True
+            st.session_state.vcard_prev_checked = is_checked
+
+            with row_c2:
+                if is_checked:
+                    vc = st.session_state.vcard_data
+                    summary = f"{vc.get('fn', '')} {vc.get('ln', '')}".strip() or vc.get("org", "") or "Click Edit to fill contact"
+                    st.text_input(
+                        f"{p_name} summary",
+                        value=summary,
+                        disabled=True,
+                        label_visibility="collapsed",
+                        key=f"vc_disp_{p_name}",
+                    )
+                else:
+                    st.caption("Check to open vCard contact form")
+
+            with row_c3:
+                if is_checked and st.button("Edit", key="edit_vcard_btn", use_container_width=True):
+                    open_vcard_popup = True
+        else:
+            with row_c2:
+                if is_checked:
+                    current_val = st.session_state.preset_values.get(p_name, st.session_state.presets.get(p_name, ""))
+                    new_val = st.text_input(
+                        f"{p_name} URL",
+                        value=current_val,
+                        label_visibility="collapsed",
+                        key=f"url_input_{p_name}",
+                    )
+                    st.session_state.preset_values[p_name] = new_val
+                    active_items[p_name] = new_val
+                else:
+                    st.caption(st.session_state.presets.get(p_name, ""))
+
+            with row_c3:
+                if p_name not in DEFAULT_PRESETS:
+                    if st.button("✕", key=f"del_{p_name}", help=f"Delete {p_name}"):
+                        del st.session_state.presets[p_name]
+                        st.session_state.checked_presets.pop(p_name, None)
+                        st.session_state.preset_values.pop(p_name, None)
+                        ok, msg = save_presets_to_github(st.session_state.presets)
+                        st.session_state.sync_ok = ok
+                        st.session_state.sync_notice = msg
+                        st.rerun()
+
+    if open_vcard_popup:
+        vcard_form_dialog()
+
+    vcard_checked = st.session_state.checked_presets.get("Contact (vCard)", False)
+    payload, vcard_str = build_rich_qr_payload(active_items, vcard_checked, st.session_state.vcard_data)
+
+    if vcard_checked:
+        st.divider()
+        st.markdown("**Save Contact Link & `.vcf` File (for Canva / Digital Card)**")
+        vcard_b64 = base64.b64encode(vcard_str.encode("utf-8")).decode("ascii")
+        save_contact_data_url = f"data:text/vcard;charset=utf-8;base64,{vcard_b64}"
+
+        st.text_input("Save Contact Data URL:", value=save_contact_data_url, disabled=True)
+        vc_dl_col1, vc_dl_col2 = st.columns(2)
+        vc_dl_col1.download_button(
+            "Download Contact (.vcf)",
+            data=vcard_str.encode("utf-8"),
+            file_name="contact.vcf",
+            mime="text/vcard",
+            use_container_width=True,
         )
-        if current_preset != st.session_state.selected_preset:
-            st.session_state.selected_preset = current_preset
-            st.session_state.link_input_val = st.session_state.presets.get(current_preset, "")
-            st.rerun()
-
-    with p_cols[1]:
-        if st.button("+ Add", use_container_width=True):
-            add_preset_dialog()
-
-    with p_cols[2]:
-        if st.button("Delete", use_container_width=True):
-            if len(st.session_state.presets) > 1 and current_preset in st.session_state.presets:
-                del st.session_state.presets[current_preset]
-                next_preset = next(iter(st.session_state.presets.keys()))
-                st.session_state.selected_preset = next_preset
-                st.session_state.link_input_val = st.session_state.presets[next_preset]
-                st.session_state.preset_widget_ver += 1
-                ok, msg = save_presets_to_github(st.session_state.presets)
-                st.session_state.sync_ok = ok
-                st.session_state.sync_notice = msg
-                st.rerun()
-
-    if st.session_state.sync_notice and not st.session_state.sync_ok:
-        st.error(st.session_state.sync_notice)
-
-    if current_preset == "Contact (vCard)":
-        vc_cols = st.columns([3.0, 1.0], vertical_alignment="bottom")
-        with vc_cols[0]:
-            st.text_input(
-                "Link / Text:",
-                value=st.session_state.link_input_val.replace("\n", " | "),
-                disabled=True,
-            )
-        with vc_cols[1]:
-            if st.button("vCard Form...", use_container_width=True):
-                vcard_form_dialog()
-        link_val = st.session_state.link_input_val
-    else:
-        link_val = st.text_input(
-            "Link / Text:",
-            value=st.session_state.link_input_val,
-            key=f"link_text_box_{st.session_state.preset_widget_ver}_{current_preset}",
-        )
-        st.session_state.link_input_val = link_val
+        with vc_dl_col2:
+            with st.expander("Preview vCard / QR Payload"):
+                st.code(payload, language="text")
 
     st.subheader("2. Text, Format & Print Layout")
     t1, t2 = st.columns(2)
@@ -552,7 +640,6 @@ with left_col:
         uploaded_logo = st.file_uploader("Center Logo (PNG / JPG)", type=["png", "jpg", "jpeg"])
         logo_bytes = uploaded_logo.getvalue() if uploaded_logo else None
 
-payload = build_qr_payload(current_preset, link_val)
 single_card = generate_card_image(
     payload=payload,
     card_format=card_format,
