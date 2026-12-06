@@ -9,7 +9,6 @@
   "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:yaya;JAD;;;\nFN:JAD yaya\nORG:poste maroc\nTEL;TYPE=CELL:06088756743\nEMAIL:souk.handmade@gmail.com\nURL:POSTE.MA\nEND:VCARD",
   "LinkedIn": "https://",
   "Snapchat": "https://",
-  "Email": "https://",
   "Google reviews": "https://",
   "Wifi": "https://"
 }
