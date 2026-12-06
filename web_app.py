@@ -47,6 +47,7 @@ DEFAULT_PRESETS = {
     "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
     "Phone Call": "tel:",
     "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
+    "Wifi": "WIFI:T:WPA;S:;P:;;",
 }
 
 CARD_FORMATS = {
@@ -97,7 +98,11 @@ def load_presets_from_github() -> tuple[dict[str, str], str | None, str]:
             decoded = base64.b64decode(raw_b64).decode("utf-8")
             parsed = json.loads(decoded)
             if isinstance(parsed, dict) and parsed:
-                return {str(k): str(v) for k, v in parsed.items()}, sha, f"Loaded from GitHub ({path})."
+                merged = {str(k): str(v) for k, v in parsed.items()}
+                # Garantit le format WIFI: pour le preset Wifi
+                if "Wifi" not in merged or not merged["Wifi"].startswith("WIFI:"):
+                    merged["Wifi"] = DEFAULT_PRESETS["Wifi"]
+                return merged, sha, f"Loaded from GitHub ({path})."
         if resp.status_code == 404:
             return dict(DEFAULT_PRESETS), None, f"Defaults loaded ({path} will be created on first save)."
         return dict(DEFAULT_PRESETS), None, f"GitHub load warning ({resp.status_code})."
@@ -158,6 +163,8 @@ if "preset_values" not in st.session_state:
     st.session_state.preset_values = dict(st.session_state.presets)
 if "vcard_prev_checked" not in st.session_state:
     st.session_state.vcard_prev_checked = False
+if "wifi_prev_checked" not in st.session_state:
+    st.session_state.wifi_prev_checked = False
 if "vcard_data" not in st.session_state:
     st.session_state.vcard_data = {
         "fn": "",
@@ -168,10 +175,44 @@ if "vcard_data" not in st.session_state:
         "email": "",
         "url": "",
     }
+if "wifi_data" not in st.session_state:
+    st.session_state.wifi_data = {
+        "ssid": "",
+        "password": "",
+        "security": "WPA",
+        "hidden": False,
+    }
 if "sync_notice" not in st.session_state:
     st.session_state.sync_notice = ""
 if "sync_ok" not in st.session_state:
     st.session_state.sync_ok = True
+
+
+def _escape_wifi_field(val: str) -> str:
+    return (
+        (val or "")
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(":", "\\:")
+        .replace(",", "\\,")
+    )
+
+
+def build_wifi_string(wf: dict) -> str:
+    ssid = _escape_wifi_field(wf.get("ssid", "").strip())
+    password = _escape_wifi_field(wf.get("password", ""))
+    security = (wf.get("security") or "WPA").strip()
+    hidden = bool(wf.get("hidden", False))
+
+    if security == "None":
+        auth_type = "nopass"
+        pwd_part = ""
+    else:
+        auth_type = security
+        pwd_part = password
+
+    hidden_part = "H:true;" if hidden else ""
+    return f"WIFI:T:{auth_type};S:{ssid};P:{pwd_part};{hidden_part};"
 
 
 def build_vcard_string(vc: dict, extra_links: dict[str, str]) -> str:
@@ -195,7 +236,6 @@ def build_vcard_string(vc: dict, extra_links: dict[str, str]) -> str:
     if job_title:
         lines.append(f"TITLE:{job_title}")
 
-    # Téléphone principal (depuis vCard ou champ Phone Call coché)
     phone_val = phone
     if not phone_val and "Phone Call" in extra_links:
         phone_val = extra_links["Phone Call"].replace("tel:", "").strip()
@@ -207,9 +247,8 @@ def build_vcard_string(vc: dict, extra_links: dict[str, str]) -> str:
     if url:
         lines.append(f"URL:{url}")
 
-    # Ajout des autres liens cochés (Website, WhatsApp, Instagram, LinkedIn, etc.)
     for label, link in extra_links.items():
-        if label in ("Contact (vCard)", "Phone Call"):
+        if label in ("Contact (vCard)", "Phone Call", "Wifi"):
             continue
         clean_link = (link or "").strip()
         if clean_link and clean_link not in ("https://", "http://"):
@@ -267,6 +306,30 @@ def vcard_form_dialog():
         st.rerun()
 
 
+@st.dialog("Wifi Form")
+def wifi_form_dialog():
+    wf = st.session_state.wifi_data
+    ssid = st.text_input("Network Name (SSID):", value=wf.get("ssid", ""), placeholder="MyCoffeeShop_WiFi")
+    password = st.text_input("Password:", value=wf.get("password", ""), type="password")
+    sec_options = ["WPA", "WPA3", "None"]
+    current_sec = wf.get("security", "WPA")
+    if current_sec not in sec_options:
+        current_sec = "WPA"
+    security = st.selectbox("Security Type:", sec_options, index=sec_options.index(current_sec))
+    hidden = st.checkbox("Hidden Network", value=bool(wf.get("hidden", False)))
+
+    if st.button("Save Wifi", type="primary"):
+        st.session_state.wifi_data = {
+            "ssid": ssid.strip(),
+            "password": password,
+            "security": security,
+            "hidden": hidden,
+        }
+        st.session_state.checked_presets["Wifi"] = True
+        st.session_state.wifi_prev_checked = True
+        st.rerun()
+
+
 def load_font(size: int, bold: bool = False):
     font_paths = (
         [
@@ -315,30 +378,53 @@ def normalize_single_link(preset_name: str, raw_link: str) -> str:
     return val
 
 
-def build_rich_qr_payload(active_items: dict[str, str], vcard_checked: bool, vc_data: dict) -> tuple[str, str]:
-    """Retourne (payload_qr, vcard_str)."""
+def build_rich_qr_payload(
+    active_items: dict[str, str],
+    vcard_checked: bool,
+    vc_data: dict,
+    wifi_checked: bool,
+    wf_data: dict,
+) -> tuple[str, str, str]:
+    """Retourne (payload_qr, vcard_str, wifi_str)."""
     normalized_links = {
         k: normalize_single_link(k, v)
         for k, v in active_items.items()
-        if k != "Contact (vCard)" and (v or "").strip()
+        if k not in ("Contact (vCard)", "Wifi") and (v or "").strip()
     }
     vcard_str = build_vcard_string(vc_data, normalized_links)
+    wifi_str = build_wifi_string(wf_data)
 
-    # Si Contact (vCard) est coché, on génère une vCard riche contenant le contact + tous les liens cochés
-    if vcard_checked:
-        return vcard_str, vcard_str
-
-    # Si un seul lien non-vCard est coché, on encode directement cette URL propre
     valid_entries = [(k, v) for k, v in normalized_links.items() if v not in ("https://", "http://", "tel:")]
+
+    # Si Wifi est coché (et aucun vCard/lien supplémentaire), on encode directement la chaîne WIFI:
+    if wifi_checked and not vcard_checked and not valid_entries:
+        return wifi_str, vcard_str, wifi_str
+
+    # Si Contact (vCard) est coché, on génère la vCard enrichie (avec liens cochés et info Wifi si cochée)
+    if vcard_checked:
+        enriched_vcard = vcard_str
+        if wifi_checked and wf_data.get("ssid", "").strip():
+            note_wifi = f"Wi-Fi SSID: {wf_data.get('ssid', '').strip()}"
+            if wf_data.get("password"):
+                note_wifi += f" | Password: {wf_data.get('password')}"
+            enriched_vcard = enriched_vcard.replace("END:VCARD", f"NOTE:{note_wifi}\nEND:VCARD")
+        return enriched_vcard, vcard_str, wifi_str
+
+    # Si Wifi est coché avec d'autres liens cochés
+    if wifi_checked:
+        parts = [f"Wifi: {wifi_str}"]
+        parts.extend(f"{k}: {v}" for k, v in valid_entries)
+        return "\n".join(parts), vcard_str, wifi_str
+
+    # Si un seul lien est coché
     if len(valid_entries) == 1:
-        return valid_entries[0][1], vcard_str
+        return valid_entries[0][1], vcard_str, wifi_str
 
-    # Si plusieurs liens sont cochés sans vCard, on combine les entrées dans un QR riche structuré
+    # Si plusieurs liens sont cochés
     if len(valid_entries) > 1:
-        combined = "\n".join(f"{k}: {v}" for k, v in valid_entries)
-        return combined, vcard_str
+        return "\n".join(f"{k}: {v}" for k, v in valid_entries), vcard_str, wifi_str
 
-    return "https://liillystudio.com", vcard_str
+    return "https://liillystudio.com", vcard_str, wifi_str
 
 
 def generate_card_image(
@@ -523,9 +609,13 @@ with left_col:
     if not preset_names:
         st.session_state.presets = dict(DEFAULT_PRESETS)
         preset_names = list(st.session_state.presets.keys())
+    if "Wifi" not in preset_names:
+        st.session_state.presets["Wifi"] = DEFAULT_PRESETS["Wifi"]
+        preset_names = list(st.session_state.presets.keys())
 
     active_items: dict[str, str] = {}
     open_vcard_popup = False
+    open_wifi_popup = False
 
     for p_name in preset_names:
         default_checked = st.session_state.checked_presets.get(p_name, False)
@@ -557,6 +647,32 @@ with left_col:
             with row_c3:
                 if is_checked and st.button("Edit", key="edit_vcard_btn", use_container_width=True):
                     open_vcard_popup = True
+
+        elif p_name == "Wifi":
+            if is_checked and not st.session_state.wifi_prev_checked:
+                open_wifi_popup = True
+            st.session_state.wifi_prev_checked = is_checked
+
+            with row_c2:
+                if is_checked:
+                    wf = st.session_state.wifi_data
+                    ssid_lbl = wf.get("ssid", "").strip()
+                    sec_lbl = wf.get("security", "WPA")
+                    wifi_summary = f"SSID: {ssid_lbl} ({sec_lbl})" if ssid_lbl else "Click Edit to enter SSID & password"
+                    st.text_input(
+                        f"{p_name} summary",
+                        value=wifi_summary,
+                        disabled=True,
+                        label_visibility="collapsed",
+                        key=f"wf_disp_{p_name}",
+                    )
+                else:
+                    st.caption("Check to open Wi-Fi form (SSID & password)")
+
+            with row_c3:
+                if is_checked and st.button("Edit", key="edit_wifi_btn", use_container_width=True):
+                    open_wifi_popup = True
+
         else:
             with row_c2:
                 if is_checked:
@@ -585,9 +701,18 @@ with left_col:
 
     if open_vcard_popup:
         vcard_form_dialog()
+    elif open_wifi_popup:
+        wifi_form_dialog()
 
     vcard_checked = st.session_state.checked_presets.get("Contact (vCard)", False)
-    payload, vcard_str = build_rich_qr_payload(active_items, vcard_checked, st.session_state.vcard_data)
+    wifi_checked = st.session_state.checked_presets.get("Wifi", False)
+    payload, vcard_str, wifi_str = build_rich_qr_payload(
+        active_items,
+        vcard_checked,
+        st.session_state.vcard_data,
+        wifi_checked,
+        st.session_state.wifi_data,
+    )
 
     if vcard_checked:
         st.divider()
@@ -607,6 +732,10 @@ with left_col:
         with vc_dl_col2:
             with st.expander("Preview vCard / QR Payload"):
                 st.code(payload, language="text")
+
+    if wifi_checked:
+        with st.expander("Preview Wi-Fi QR String"):
+            st.code(wifi_str, language="text")
 
     st.subheader("2. Text, Format & Print Layout")
     t1, t2 = st.columns(2)
