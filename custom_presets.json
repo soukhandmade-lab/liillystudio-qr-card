@@ -6,6 +6,6 @@
   "WhatsApp": "https://wa.me/",
   "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
   "Phone Call": "tel:",
-  "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:yaya;JAD;;;\nFN:JAD yaya\nORG:poste maroc\nTEL;TYPE=CELL:06088756743\nEMAIL:souk.handmade@gmail.com\nURL:POSTE.MA\nEND:VCARD",
-  "Wifi": "WIFI:T:WPA;S:;P:;;"
+  "Wifi": "WIFI:T:WPA;S:;P:;;",
+  "Canva": "https://"
 }
