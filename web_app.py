@@ -47,7 +47,6 @@ DEFAULT_PRESETS = {
     "WhatsApp": "https://wa.me/",
     "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
     "Phone Call": "tel:",
-    "Wifi": "WIFI:T:WPA;S:;P:;;",
 }
 
 CARD_FORMATS = {
@@ -146,10 +145,12 @@ def load_presets_from_github() -> tuple[dict[str, str], str | None, str]:
             decoded = base64.b64decode(raw_b64).decode("utf-8")
             parsed = json.loads(decoded)
             if isinstance(parsed, dict) and parsed:
-                merged = {str(k): str(v) for k, v in parsed.items() if str(k) != "Contact (vCard)"}
-                if "Wifi" not in merged or not merged["Wifi"].startswith("WIFI:"):
-                    merged["Wifi"] = DEFAULT_PRESETS["Wifi"]
-                return merged, sha, f"Loaded from GitHub ({path})."
+                merged = {
+                    str(k): str(v)
+                    for k, v in parsed.items()
+                    if str(k) not in ("Contact (vCard)", "Wifi")
+                }
+                return (merged if merged else dict(DEFAULT_PRESETS)), sha, f"Loaded from GitHub ({path})."
         if resp.status_code == 404:
             return dict(DEFAULT_PRESETS), None, f"Defaults loaded ({path} will be created on first save)."
         return dict(DEFAULT_PRESETS), None, f"GitHub load warning ({resp.status_code})."
@@ -162,7 +163,7 @@ def save_presets_to_github(presets_dict: dict[str, str]) -> tuple[bool, str]:
     if not token:
         return False, "GITHUB_TOKEN missing in Streamlit Secrets."
 
-    clean_presets = {k: v for k, v in presets_dict.items() if k != "Contact (vCard)"}
+    clean_presets = {k: v for k, v in presets_dict.items() if k not in ("Contact (vCard)", "Wifi")}
     url = f"https://api.github.com/repos/{repo}/contents/{path}"
     sha = st.session_state.get("presets_file_sha")
 
@@ -209,8 +210,6 @@ if "checked_presets" not in st.session_state:
     st.session_state.checked_presets = {"Website / Link": True}
 if "preset_values" not in st.session_state:
     st.session_state.preset_values = dict(st.session_state.presets)
-if "wifi_prev_checked" not in st.session_state:
-    st.session_state.wifi_prev_checked = False
 if "vcard_data" not in st.session_state:
     st.session_state.vcard_data = {
         "fn": "",
@@ -241,6 +240,8 @@ if "wifi_data" not in st.session_state:
         "security": "WPA",
         "hidden": False,
     }
+if "include_wifi_in_qr" not in st.session_state:
+    st.session_state.include_wifi_in_qr = False
 if "sync_notice" not in st.session_state:
     st.session_state.sync_notice = ""
 if "sync_ok" not in st.session_state:
@@ -394,8 +395,6 @@ def wifi_form_dialog():
             "security": security,
             "hidden": hidden,
         }
-        st.session_state.checked_presets["Wifi"] = True
-        st.session_state.wifi_prev_checked = True
         st.rerun()
 
 
@@ -449,27 +448,26 @@ def normalize_single_link(preset_name: str, raw_link: str) -> str:
 
 def build_qr_payload(
     active_items: dict[str, str],
-    wifi_checked: bool,
-    wf_data: dict,
     include_vcard: bool,
     vcard_str: str,
+    include_wifi: bool,
+    wifi_str: str,
 ) -> str:
-    """Construit le payload du QR code uniquement à partir des éléments choisis pour le QR code."""
+    """Construit le payload du QR code uniquement à partir des éléments explicitement activés pour le QR."""
     normalized_links = {
         k: normalize_single_link(k, v)
         for k, v in active_items.items()
-        if k != "Wifi" and (v or "").strip()
+        if (v or "").strip()
     }
-    wifi_str = build_wifi_string(wf_data)
     valid_entries = [(k, v) for k, v in normalized_links.items() if v not in ("https://", "http://", "tel:")]
 
     if include_vcard and vcard_str.strip():
         return vcard_str.strip()
 
-    if wifi_checked and not valid_entries:
+    if include_wifi and not valid_entries:
         return wifi_str
 
-    if wifi_checked and valid_entries:
+    if include_wifi and valid_entries:
         parts = [f"Wifi: {wifi_str}"]
         parts.extend(f"{k}: {v}" for k, v in valid_entries)
         return "\n".join(parts)
@@ -661,16 +659,12 @@ with left_col:
     if st.session_state.sync_notice and not st.session_state.sync_ok:
         st.error(st.session_state.sync_notice)
 
-    preset_names = [k for k in st.session_state.presets.keys() if k != "Contact (vCard)"]
+    preset_names = [k for k in st.session_state.presets.keys() if k not in ("Contact (vCard)", "Wifi")]
     if not preset_names:
         st.session_state.presets = dict(DEFAULT_PRESETS)
         preset_names = list(st.session_state.presets.keys())
-    if "Wifi" not in preset_names:
-        st.session_state.presets["Wifi"] = DEFAULT_PRESETS["Wifi"]
-        preset_names.append("Wifi")
 
     active_items: dict[str, str] = {}
-    open_wifi_popup = False
 
     for p_name in preset_names:
         default_checked = st.session_state.checked_presets.get(p_name, False)
@@ -680,61 +674,33 @@ with left_col:
             is_checked = st.checkbox(p_name, value=default_checked, key=f"chk_{p_name}")
             st.session_state.checked_presets[p_name] = is_checked
 
-        if p_name == "Wifi":
-            if is_checked and not st.session_state.wifi_prev_checked:
-                open_wifi_popup = True
-            st.session_state.wifi_prev_checked = is_checked
+        with row_c2:
+            if is_checked:
+                current_val = st.session_state.preset_values.get(p_name, st.session_state.presets.get(p_name, ""))
+                new_val = st.text_input(
+                    f"{p_name} URL",
+                    value=current_val,
+                    label_visibility="collapsed",
+                    key=f"url_input_{p_name}",
+                )
+                st.session_state.preset_values[p_name] = new_val
+                active_items[p_name] = new_val
+            else:
+                st.caption(st.session_state.presets.get(p_name, ""))
 
-            with row_c2:
-                if is_checked:
-                    wf = st.session_state.wifi_data
-                    ssid_lbl = wf.get("ssid", "").strip()
-                    sec_lbl = wf.get("security", "WPA")
-                    wifi_summary = f"SSID: {ssid_lbl} ({sec_lbl})" if ssid_lbl else "Click Edit to enter SSID & password"
-                    st.text_input(
-                        f"{p_name} summary",
-                        value=wifi_summary,
-                        disabled=True,
-                        label_visibility="collapsed",
-                        key=f"wf_disp_{p_name}",
-                    )
-                else:
-                    st.caption("Check to open Wi-Fi form (SSID & password)")
-
-            with row_c3:
-                if is_checked and st.button("Edit", key="edit_wifi_btn", use_container_width=True):
-                    open_wifi_popup = True
-        else:
-            with row_c2:
-                if is_checked:
-                    current_val = st.session_state.preset_values.get(p_name, st.session_state.presets.get(p_name, ""))
-                    new_val = st.text_input(
-                        f"{p_name} URL",
-                        value=current_val,
-                        label_visibility="collapsed",
-                        key=f"url_input_{p_name}",
-                    )
-                    st.session_state.preset_values[p_name] = new_val
-                    active_items[p_name] = new_val
-                else:
-                    st.caption(st.session_state.presets.get(p_name, ""))
-
-            with row_c3:
-                if p_name not in DEFAULT_PRESETS:
-                    if st.button("✕", key=f"del_{p_name}", help=f"Delete {p_name}"):
-                        del st.session_state.presets[p_name]
-                        st.session_state.checked_presets.pop(p_name, None)
-                        st.session_state.preset_values.pop(p_name, None)
-                        ok, msg = save_presets_to_github(st.session_state.presets)
-                        st.session_state.sync_ok = ok
-                        st.session_state.sync_notice = msg
-                        st.rerun()
-
-    if open_wifi_popup:
-        wifi_form_dialog()
+        with row_c3:
+            if p_name not in DEFAULT_PRESETS:
+                if st.button("✕", key=f"del_{p_name}", help=f"Delete {p_name}"):
+                    del st.session_state.presets[p_name]
+                    st.session_state.checked_presets.pop(p_name, None)
+                    st.session_state.preset_values.pop(p_name, None)
+                    ok, msg = save_presets_to_github(st.session_state.presets)
+                    st.session_state.sync_ok = ok
+                    st.session_state.sync_notice = msg
+                    st.rerun()
 
     st.divider()
-    st.subheader("Save Contact Link & .vcf File (Canva Button — Independent from QR)")
+    st.subheader("Save Contact Link & .vcf File (Independent from QR)")
 
     vc_top1, vc_top2 = st.columns([2.2, 1.0], vertical_alignment="center")
     with vc_top1:
@@ -795,13 +761,45 @@ with left_col:
         with st.expander("Preview .vcf"):
             st.code(current_vcard_str, language="text")
 
-    wifi_checked = st.session_state.checked_presets.get("Wifi", False)
+    st.divider()
+    st.subheader("Wi-Fi Details (Independent from QR)")
+
+    wf_top1, wf_top2 = st.columns([2.2, 1.0], vertical_alignment="center")
+    with wf_top1:
+        wf = st.session_state.wifi_data
+        ssid_lbl = wf.get("ssid", "").strip()
+        sec_lbl = wf.get("security", "WPA")
+        wf_summary = f"SSID: **{ssid_lbl}** ({sec_lbl})" if ssid_lbl else "No Wi-Fi configured yet"
+        st.caption(f"Current Wi-Fi: {wf_summary}")
+    with wf_top2:
+        if st.button("Open Wifi Form", use_container_width=True):
+            wifi_form_dialog()
+
+    current_wifi_str = build_wifi_string(st.session_state.wifi_data)
+
+    wf_row1, wf_row2 = st.columns([2.2, 1.8], vertical_alignment="center")
+    with wf_row1:
+        st.text_input(
+            "Wi-Fi QR String:",
+            value=current_wifi_str,
+            disabled=True,
+        )
+    with wf_row2:
+        st.session_state.include_wifi_in_qr = st.checkbox(
+            "Encode Wi-Fi in QR",
+            value=st.session_state.include_wifi_in_qr,
+            help="Keep unchecked so editing Wi-Fi never changes your QR code.",
+        )
+
+    with st.expander("Preview Wi-Fi String"):
+        st.code(current_wifi_str, language="text")
+
     payload = build_qr_payload(
         active_items=active_items,
-        wifi_checked=wifi_checked,
-        wf_data=st.session_state.wifi_data,
         include_vcard=st.session_state.include_vcard_in_qr,
         vcard_str=current_vcard_str,
+        include_wifi=st.session_state.include_wifi_in_qr,
+        wifi_str=current_wifi_str,
     )
 
     st.subheader("2. Text, Format & Print Layout")
