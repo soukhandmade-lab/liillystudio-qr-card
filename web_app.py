@@ -93,11 +93,12 @@ def _sanitize_vcf_filename(name: str) -> str:
 
 
 def upload_vcf_to_github(vcf_content: str, filename: str) -> tuple[bool, str, str]:
-    """Publie un fichier .vcf sur GitHub et retourne (ok, raw_url, message)."""
+    """Publie un fichier .vcf sur GitHub et retourne (ok, pages_or_raw_url, message)."""
     token, repo, _, branch, vcards_dir = _github_config()
     safe_name = _sanitize_vcf_filename(filename)
     file_path = f"{vcards_dir}/{safe_name}" if vcards_dir else safe_name
-    raw_url = f"https://raw.githubusercontent.com/{repo}/refs/heads/{branch}/{file_path}"
+    owner, repo_name = (repo.split("/", 1) + [""])[:2]
+    pages_url = f"https://{owner}.github.io/{repo_name}/{file_path}"
 
     if not token:
         return False, "", "GITHUB_TOKEN missing in Streamlit Secrets."
@@ -120,7 +121,7 @@ def upload_vcf_to_github(vcf_content: str, filename: str) -> tuple[bool, str, st
 
         put_resp = requests.put(api_url, headers=_gh_headers(token), json=payload, timeout=8)
         if put_resp.status_code in (200, 201):
-            return True, raw_url, f"Uploaded to GitHub ({file_path})."
+            return True, pages_url, f"Uploaded to GitHub ({file_path})."
         detail = ""
         try:
             detail = put_resp.json().get("message", "")
@@ -368,11 +369,11 @@ def vcard_form_dialog():
 
         if publish_now:
             vcf_str = build_vcard_from_form(st.session_state.vcard_data)
-            ok, raw_url, msg = upload_vcf_to_github(vcf_str, st.session_state.vcard_filename)
+            ok, link_url, msg = upload_vcf_to_github(vcf_str, st.session_state.vcard_filename)
             st.session_state.vcard_status_ok = ok
             st.session_state.vcard_status_msg = msg
             if ok:
-                st.session_state.vcard_github_url = raw_url
+                st.session_state.vcard_github_url = link_url
         st.rerun()
 
 
@@ -725,11 +726,11 @@ with left_col:
         st.session_state.vcard_filename = _sanitize_vcf_filename(chosen_vcf_name)
     with fn_col2:
         if st.button("Get Direct GitHub Link", type="primary", use_container_width=True):
-            ok, raw_url, msg = upload_vcf_to_github(current_vcard_str, st.session_state.vcard_filename)
+            ok, link_url, msg = upload_vcf_to_github(current_vcard_str, st.session_state.vcard_filename)
             st.session_state.vcard_status_ok = ok
             st.session_state.vcard_status_msg = msg
             if ok:
-                st.session_state.vcard_github_url = raw_url
+                st.session_state.vcard_github_url = link_url
 
     if st.session_state.vcard_status_msg:
         if st.session_state.vcard_status_ok:
