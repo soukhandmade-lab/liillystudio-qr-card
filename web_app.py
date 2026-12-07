@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import os
+import re
 import urllib.parse
 import qrcode
 import requests
@@ -46,7 +47,6 @@ DEFAULT_PRESETS = {
     "WhatsApp": "https://wa.me/",
     "Google Maps": "https://www.google.com/maps/search/?api=1&query=",
     "Phone Call": "tel:",
-    "Contact (vCard)": "BEGIN:VCARD\nVERSION:3.0\nN:;\nFN:\nEND:VCARD",
     "Wifi": "WIFI:T:WPA;S:;P:;;",
 }
 
@@ -73,7 +73,8 @@ def _github_config():
     repo = secrets.get("GITHUB_REPO", "soukhandmade-lab/liillystudio-qr-card")
     path = secrets.get("GITHUB_PRESETS_PATH", "custom_presets.json")
     branch = secrets.get("GITHUB_BRANCH", "main")
-    return token, repo, path, branch
+    vcards_dir = secrets.get("GITHUB_VCARDS_DIR", "vcards").strip("/")
+    return token, repo, path, branch, vcards_dir
 
 
 def _gh_headers(token: str) -> dict:
@@ -84,8 +85,55 @@ def _gh_headers(token: str) -> dict:
     }
 
 
+def _sanitize_vcf_filename(name: str) -> str:
+    base = (name or "contact").strip()
+    if base.lower().endswith(".vcf"):
+        base = base[:-4]
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", base).strip("-").lower()
+    return f"{slug or 'contact'}.vcf"
+
+
+def upload_vcf_to_github(vcf_content: str, filename: str) -> tuple[bool, str, str]:
+    """Publie un fichier .vcf sur GitHub et retourne (ok, raw_url, message)."""
+    token, repo, _, branch, vcards_dir = _github_config()
+    safe_name = _sanitize_vcf_filename(filename)
+    file_path = f"{vcards_dir}/{safe_name}" if vcards_dir else safe_name
+    raw_url = f"https://raw.githubusercontent.com/{repo}/refs/heads/{branch}/{file_path}"
+
+    if not token:
+        return False, "", "GITHUB_TOKEN missing in Streamlit Secrets."
+
+    api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
+    sha = None
+    try:
+        get_resp = requests.get(api_url, headers=_gh_headers(token), params={"ref": branch}, timeout=8)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+
+        content_bytes = vcf_content.encode("utf-8")
+        payload = {
+            "message": f"Add/update vCard {safe_name}",
+            "content": base64.b64encode(content_bytes).decode("ascii"),
+            "branch": branch,
+        }
+        if sha:
+            payload["sha"] = sha
+
+        put_resp = requests.put(api_url, headers=_gh_headers(token), json=payload, timeout=8)
+        if put_resp.status_code in (200, 201):
+            return True, raw_url, f"Uploaded to GitHub ({file_path})."
+        detail = ""
+        try:
+            detail = put_resp.json().get("message", "")
+        except Exception:
+            detail = put_resp.text[:120]
+        return False, "", f"GitHub upload error ({put_resp.status_code}): {detail}"
+    except Exception as exc:
+        return False, "", f"GitHub upload failed: {exc}"
+
+
 def load_presets_from_github() -> tuple[dict[str, str], str | None, str]:
-    token, repo, path, branch = _github_config()
+    token, repo, path, branch, _ = _github_config()
     if not token:
         return dict(DEFAULT_PRESETS), None, "Local session only (GITHUB_TOKEN missing)."
     url = f"https://api.github.com/repos/{repo}/contents/{path}"
@@ -98,8 +146,7 @@ def load_presets_from_github() -> tuple[dict[str, str], str | None, str]:
             decoded = base64.b64decode(raw_b64).decode("utf-8")
             parsed = json.loads(decoded)
             if isinstance(parsed, dict) and parsed:
-                merged = {str(k): str(v) for k, v in parsed.items()}
-                # Garantit le format WIFI: pour le preset Wifi
+                merged = {str(k): str(v) for k, v in parsed.items() if str(k) != "Contact (vCard)"}
                 if "Wifi" not in merged or not merged["Wifi"].startswith("WIFI:"):
                     merged["Wifi"] = DEFAULT_PRESETS["Wifi"]
                 return merged, sha, f"Loaded from GitHub ({path})."
@@ -111,10 +158,11 @@ def load_presets_from_github() -> tuple[dict[str, str], str | None, str]:
 
 
 def save_presets_to_github(presets_dict: dict[str, str]) -> tuple[bool, str]:
-    token, repo, path, branch = _github_config()
+    token, repo, path, branch, _ = _github_config()
     if not token:
         return False, "GITHUB_TOKEN missing in Streamlit Secrets."
 
+    clean_presets = {k: v for k, v in presets_dict.items() if k != "Contact (vCard)"}
     url = f"https://api.github.com/repos/{repo}/contents/{path}"
     sha = st.session_state.get("presets_file_sha")
 
@@ -124,7 +172,7 @@ def save_presets_to_github(presets_dict: dict[str, str]) -> tuple[bool, str]:
             if get_resp.status_code == 200:
                 sha = get_resp.json().get("sha")
 
-        content_bytes = json.dumps(presets_dict, indent=2, ensure_ascii=False).encode("utf-8")
+        content_bytes = json.dumps(clean_presets, indent=2, ensure_ascii=False).encode("utf-8")
         payload = {
             "message": "Update custom QR presets",
             "content": base64.b64encode(content_bytes).decode("ascii"),
@@ -161,8 +209,6 @@ if "checked_presets" not in st.session_state:
     st.session_state.checked_presets = {"Website / Link": True}
 if "preset_values" not in st.session_state:
     st.session_state.preset_values = dict(st.session_state.presets)
-if "vcard_prev_checked" not in st.session_state:
-    st.session_state.vcard_prev_checked = False
 if "wifi_prev_checked" not in st.session_state:
     st.session_state.wifi_prev_checked = False
 if "vcard_data" not in st.session_state:
@@ -173,8 +219,21 @@ if "vcard_data" not in st.session_state:
         "title": "",
         "phone": "",
         "email": "",
+        "address": "",
         "url": "",
     }
+if "custom_vcard_text" not in st.session_state:
+    st.session_state.custom_vcard_text = ""
+if "vcard_filename" not in st.session_state:
+    st.session_state.vcard_filename = "contact-client.vcf"
+if "vcard_github_url" not in st.session_state:
+    st.session_state.vcard_github_url = ""
+if "vcard_status_msg" not in st.session_state:
+    st.session_state.vcard_status_msg = ""
+if "vcard_status_ok" not in st.session_state:
+    st.session_state.vcard_status_ok = True
+if "include_vcard_in_qr" not in st.session_state:
+    st.session_state.include_vcard_in_qr = False
 if "wifi_data" not in st.session_state:
     st.session_state.wifi_data = {
         "ssid": "",
@@ -215,13 +274,14 @@ def build_wifi_string(wf: dict) -> str:
     return f"WIFI:T:{auth_type};S:{ssid};P:{pwd_part};{hidden_part};"
 
 
-def build_vcard_string(vc: dict, extra_links: dict[str, str]) -> str:
+def build_vcard_from_form(vc: dict) -> str:
     fn = vc.get("fn", "").strip()
     ln = vc.get("ln", "").strip()
     org = vc.get("org", "").strip()
     job_title = vc.get("title", "").strip()
     phone = vc.get("phone", "").strip()
     email = vc.get("email", "").strip()
+    address = vc.get("address", "").strip()
     url = vc.get("url", "").strip()
 
     full_name = f"{fn} {ln}".strip() or org or "Contact"
@@ -235,27 +295,23 @@ def build_vcard_string(vc: dict, extra_links: dict[str, str]) -> str:
         lines.append(f"ORG:{org}")
     if job_title:
         lines.append(f"TITLE:{job_title}")
-
-    phone_val = phone
-    if not phone_val and "Phone Call" in extra_links:
-        phone_val = extra_links["Phone Call"].replace("tel:", "").strip()
-    if phone_val:
-        lines.append(f"TEL;TYPE=CELL:{phone_val}")
-
+    if phone:
+        lines.append(f"TEL;TYPE=CELL:{phone}")
     if email:
         lines.append(f"EMAIL:{email}")
+    if address:
+        lines.append(f"ADR;TYPE=HOME:;;{address};;;")
     if url:
         lines.append(f"URL:{url}")
-
-    for label, link in extra_links.items():
-        if label in ("Contact (vCard)", "Phone Call", "Wifi"):
-            continue
-        clean_link = (link or "").strip()
-        if clean_link and clean_link not in ("https://", "http://"):
-            lines.append(f"URL;TYPE={label}:{clean_link}")
-
     lines.append("END:VCARD")
     return "\n".join(lines)
+
+
+def get_active_vcard_string() -> str:
+    custom = (st.session_state.custom_vcard_text or "").strip()
+    if custom:
+        return custom
+    return build_vcard_from_form(st.session_state.vcard_data)
 
 
 @st.dialog("Add Preset")
@@ -289,7 +345,11 @@ def vcard_form_dialog():
     c3, c4 = st.columns(2)
     phone = c3.text_input("Phone (with +country code):", value=vc.get("phone", ""))
     email = c4.text_input("Email:", value=vc.get("email", ""))
-    url = st.text_input("Website (optional):", value=vc.get("url", ""))
+    c5, c6 = st.columns(2)
+    address = c5.text_input("City / Address (optional):", value=vc.get("address", ""))
+    url = c6.text_input("Website (optional):", value=vc.get("url", ""))
+    file_slug = st.text_input("File Name (.vcf):", value=st.session_state.vcard_filename)
+    publish_now = st.checkbox("Upload & get GitHub link immediately", value=True)
 
     if st.button("Save Contact", type="primary"):
         st.session_state.vcard_data = {
@@ -299,10 +359,19 @@ def vcard_form_dialog():
             "title": job_title.strip(),
             "phone": phone.strip(),
             "email": email.strip(),
+            "address": address.strip(),
             "url": url.strip(),
         }
-        st.session_state.checked_presets["Contact (vCard)"] = True
-        st.session_state.vcard_prev_checked = True
+        st.session_state.custom_vcard_text = ""
+        st.session_state.vcard_filename = _sanitize_vcf_filename(file_slug)
+
+        if publish_now:
+            vcf_str = build_vcard_from_form(st.session_state.vcard_data)
+            ok, raw_url, msg = upload_vcf_to_github(vcf_str, st.session_state.vcard_filename)
+            st.session_state.vcard_status_ok = ok
+            st.session_state.vcard_status_msg = msg
+            if ok:
+                st.session_state.vcard_github_url = raw_url
         st.rerun()
 
 
@@ -378,53 +447,40 @@ def normalize_single_link(preset_name: str, raw_link: str) -> str:
     return val
 
 
-def build_rich_qr_payload(
+def build_qr_payload(
     active_items: dict[str, str],
-    vcard_checked: bool,
-    vc_data: dict,
     wifi_checked: bool,
     wf_data: dict,
-) -> tuple[str, str, str]:
-    """Retourne (payload_qr, vcard_str, wifi_str)."""
+    include_vcard: bool,
+    vcard_str: str,
+) -> str:
+    """Construit le payload du QR code uniquement à partir des éléments choisis pour le QR code."""
     normalized_links = {
         k: normalize_single_link(k, v)
         for k, v in active_items.items()
-        if k not in ("Contact (vCard)", "Wifi") and (v or "").strip()
+        if k != "Wifi" and (v or "").strip()
     }
-    vcard_str = build_vcard_string(vc_data, normalized_links)
     wifi_str = build_wifi_string(wf_data)
-
     valid_entries = [(k, v) for k, v in normalized_links.items() if v not in ("https://", "http://", "tel:")]
 
-    # Si Wifi est coché (et aucun vCard/lien supplémentaire), on encode directement la chaîne WIFI:
-    if wifi_checked and not vcard_checked and not valid_entries:
-        return wifi_str, vcard_str, wifi_str
+    if include_vcard and vcard_str.strip():
+        return vcard_str.strip()
 
-    # Si Contact (vCard) est coché, on génère la vCard enrichie (avec liens cochés et info Wifi si cochée)
-    if vcard_checked:
-        enriched_vcard = vcard_str
-        if wifi_checked and wf_data.get("ssid", "").strip():
-            note_wifi = f"Wi-Fi SSID: {wf_data.get('ssid', '').strip()}"
-            if wf_data.get("password"):
-                note_wifi += f" | Password: {wf_data.get('password')}"
-            enriched_vcard = enriched_vcard.replace("END:VCARD", f"NOTE:{note_wifi}\nEND:VCARD")
-        return enriched_vcard, vcard_str, wifi_str
+    if wifi_checked and not valid_entries:
+        return wifi_str
 
-    # Si Wifi est coché avec d'autres liens cochés
-    if wifi_checked:
+    if wifi_checked and valid_entries:
         parts = [f"Wifi: {wifi_str}"]
         parts.extend(f"{k}: {v}" for k, v in valid_entries)
-        return "\n".join(parts), vcard_str, wifi_str
+        return "\n".join(parts)
 
-    # Si un seul lien est coché
     if len(valid_entries) == 1:
-        return valid_entries[0][1], vcard_str, wifi_str
+        return valid_entries[0][1]
 
-    # Si plusieurs liens sont cochés
     if len(valid_entries) > 1:
-        return "\n".join(f"{k}: {v}" for k, v in valid_entries), vcard_str, wifi_str
+        return "\n".join(f"{k}: {v}" for k, v in valid_entries)
 
-    return "https://liillystudio.com", vcard_str, wifi_str
+    return "https://liillystudio.com"
 
 
 def generate_card_image(
@@ -597,7 +653,7 @@ left_col, right_col = st.columns([1.2, 0.8], gap="large")
 with left_col:
     head_c1, head_c2 = st.columns([3, 1], vertical_alignment="center")
     with head_c1:
-        st.subheader("1. Platforms & Links (Checkboxes)")
+        st.subheader("1. QR Destination Links & Presets (Checkboxes)")
     with head_c2:
         if st.button("+ Add Preset", use_container_width=True):
             add_preset_dialog()
@@ -605,16 +661,15 @@ with left_col:
     if st.session_state.sync_notice and not st.session_state.sync_ok:
         st.error(st.session_state.sync_notice)
 
-    preset_names = list(st.session_state.presets.keys())
+    preset_names = [k for k in st.session_state.presets.keys() if k != "Contact (vCard)"]
     if not preset_names:
         st.session_state.presets = dict(DEFAULT_PRESETS)
         preset_names = list(st.session_state.presets.keys())
     if "Wifi" not in preset_names:
         st.session_state.presets["Wifi"] = DEFAULT_PRESETS["Wifi"]
-        preset_names = list(st.session_state.presets.keys())
+        preset_names.append("Wifi")
 
     active_items: dict[str, str] = {}
-    open_vcard_popup = False
     open_wifi_popup = False
 
     for p_name in preset_names:
@@ -625,30 +680,7 @@ with left_col:
             is_checked = st.checkbox(p_name, value=default_checked, key=f"chk_{p_name}")
             st.session_state.checked_presets[p_name] = is_checked
 
-        if p_name == "Contact (vCard)":
-            if is_checked and not st.session_state.vcard_prev_checked:
-                open_vcard_popup = True
-            st.session_state.vcard_prev_checked = is_checked
-
-            with row_c2:
-                if is_checked:
-                    vc = st.session_state.vcard_data
-                    summary = f"{vc.get('fn', '')} {vc.get('ln', '')}".strip() or vc.get("org", "") or "Click Edit to fill contact"
-                    st.text_input(
-                        f"{p_name} summary",
-                        value=summary,
-                        disabled=True,
-                        label_visibility="collapsed",
-                        key=f"vc_disp_{p_name}",
-                    )
-                else:
-                    st.caption("Check to open vCard contact form")
-
-            with row_c3:
-                if is_checked and st.button("Edit", key="edit_vcard_btn", use_container_width=True):
-                    open_vcard_popup = True
-
-        elif p_name == "Wifi":
+        if p_name == "Wifi":
             if is_checked and not st.session_state.wifi_prev_checked:
                 open_wifi_popup = True
             st.session_state.wifi_prev_checked = is_checked
@@ -672,7 +704,6 @@ with left_col:
             with row_c3:
                 if is_checked and st.button("Edit", key="edit_wifi_btn", use_container_width=True):
                     open_wifi_popup = True
-
         else:
             with row_c2:
                 if is_checked:
@@ -699,43 +730,79 @@ with left_col:
                         st.session_state.sync_notice = msg
                         st.rerun()
 
-    if open_vcard_popup:
-        vcard_form_dialog()
-    elif open_wifi_popup:
+    if open_wifi_popup:
         wifi_form_dialog()
 
-    vcard_checked = st.session_state.checked_presets.get("Contact (vCard)", False)
-    wifi_checked = st.session_state.checked_presets.get("Wifi", False)
-    payload, vcard_str, wifi_str = build_rich_qr_payload(
-        active_items,
-        vcard_checked,
-        st.session_state.vcard_data,
-        wifi_checked,
-        st.session_state.wifi_data,
+    st.divider()
+    st.subheader("Save Contact Link & .vcf File (Canva Button — Independent from QR)")
+
+    vc_top1, vc_top2 = st.columns([2.2, 1.0], vertical_alignment="center")
+    with vc_top1:
+        vc = st.session_state.vcard_data
+        vc_label = f"{vc.get('fn', '')} {vc.get('ln', '')}".strip() or vc.get("org", "") or "No contact filled yet"
+        st.caption(f"Current contact: **{vc_label}**")
+    with vc_top2:
+        if st.button("Open vCard Form", use_container_width=True):
+            vcard_form_dialog()
+
+    uploaded_vcf = st.file_uploader("Or upload an existing .vcf file", type=["vcf"], key="vcf_file_uploader")
+    if uploaded_vcf is not None:
+        raw_bytes = uploaded_vcf.getvalue()
+        st.session_state.custom_vcard_text = raw_bytes.decode("utf-8", errors="replace")
+        st.session_state.vcard_filename = _sanitize_vcf_filename(uploaded_vcf.name)
+
+    current_vcard_str = get_active_vcard_string()
+
+    fn_col1, fn_col2 = st.columns([2.4, 1.2], vertical_alignment="bottom")
+    with fn_col1:
+        chosen_vcf_name = st.text_input("vCard file name on GitHub:", value=st.session_state.vcard_filename)
+        st.session_state.vcard_filename = _sanitize_vcf_filename(chosen_vcf_name)
+    with fn_col2:
+        if st.button("Get Direct GitHub Link", type="primary", use_container_width=True):
+            ok, raw_url, msg = upload_vcf_to_github(current_vcard_str, st.session_state.vcard_filename)
+            st.session_state.vcard_status_ok = ok
+            st.session_state.vcard_status_msg = msg
+            if ok:
+                st.session_state.vcard_github_url = raw_url
+
+    if st.session_state.vcard_status_msg:
+        if st.session_state.vcard_status_ok:
+            st.success(st.session_state.vcard_status_msg)
+        else:
+            st.warning(st.session_state.vcard_status_msg)
+
+    st.text_input(
+        "Direct vCard URL (paste on Canva 'Save Contact' button):",
+        value=st.session_state.vcard_github_url,
+        placeholder="Click 'Get Direct GitHub Link' after filling or uploading .vcf",
     )
 
-    if vcard_checked:
-        st.divider()
-        st.markdown("**Save Contact Link & `.vcf` File (for Canva / Digital Card)**")
-        vcard_b64 = base64.b64encode(vcard_str.encode("utf-8")).decode("ascii")
-        save_contact_data_url = f"data:text/vcard;charset=utf-8;base64,{vcard_b64}"
-
-        st.text_input("Save Contact Data URL:", value=save_contact_data_url, disabled=True)
-        vc_dl_col1, vc_dl_col2 = st.columns(2)
-        vc_dl_col1.download_button(
-            "Download Contact (.vcf)",
-            data=vcard_str.encode("utf-8"),
-            file_name="contact.vcf",
-            mime="text/vcard",
-            use_container_width=True,
+    dl_c1, dl_c2, dl_c3 = st.columns(3)
+    dl_c1.download_button(
+        "Download .vcf",
+        data=current_vcard_str.encode("utf-8"),
+        file_name=st.session_state.vcard_filename,
+        mime="text/vcard",
+        use_container_width=True,
+    )
+    with dl_c2:
+        st.session_state.include_vcard_in_qr = st.checkbox(
+            "Encode vCard in QR",
+            value=st.session_state.include_vcard_in_qr,
+            help="Keep unchecked so editing/uploading the vCard never changes your QR code.",
         )
-        with vc_dl_col2:
-            with st.expander("Preview vCard / QR Payload"):
-                st.code(payload, language="text")
+    with dl_c3:
+        with st.expander("Preview .vcf"):
+            st.code(current_vcard_str, language="text")
 
-    if wifi_checked:
-        with st.expander("Preview Wi-Fi QR String"):
-            st.code(wifi_str, language="text")
+    wifi_checked = st.session_state.checked_presets.get("Wifi", False)
+    payload = build_qr_payload(
+        active_items=active_items,
+        wifi_checked=wifi_checked,
+        wf_data=st.session_state.wifi_data,
+        include_vcard=st.session_state.include_vcard_in_qr,
+        vcard_str=current_vcard_str,
+    )
 
     st.subheader("2. Text, Format & Print Layout")
     t1, t2 = st.columns(2)
