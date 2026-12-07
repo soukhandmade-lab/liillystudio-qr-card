@@ -1,1 +1,11 @@
-
+BEGIN:VCARD
+VERSION:3.0
+N:le petit;alexandre;;;
+FN:alexandre le petit
+ORG:empire
+TITLE:empreur
+TEL;TYPE=CELL:+33687854787
+EMAIL:alexandrelepetit@gmail.com
+ADR;TYPE=HOME:;;roubaix;;;FR
+URL:https://alexandrelepetit.com
+END:VCARD
